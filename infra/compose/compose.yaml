@@ -147,6 +147,24 @@ services:
         - { action: sync, path: ../../packages/shared/src, target: /repo/packages/shared/src }
         - { action: rebuild, path: ../../pnpm-lock.yaml }
 
+  # Relays GitHub webhooks from the smee.io channel to the api (development only; GitHub
+  # cannot reach localhost). Not started by default: `pnpm stack:webhooks` (needs SMEE_URL
+  # in .env; docs/github-app-setup.md). It gets SMEE_URL and nothing else from .env.
+  smee:
+    <<: *dev-app
+    profiles: [webhooks]
+    command:
+      - sh
+      - -c
+      - >-
+        test -n "$$SMEE_URL" || { echo "smee: set SMEE_URL in .env" >&2; exit 1; };
+        exec pnpm exec smee --url "$$SMEE_URL" --target http://api:3000/api/webhooks/github
+    environment:
+      SMEE_URL: ${SMEE_URL:-}
+    depends_on:
+      api:
+        condition: service_healthy
+
   web:
     <<: *dev-app
     command: ["pnpm", "--filter", "@liman/web", "dev"]
