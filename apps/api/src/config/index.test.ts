@@ -40,6 +40,7 @@ const validEnv = {
   GITHUB_APP_ID: "123456",
   GITHUB_APP_SLUG: "liman-dev-06",
   GITHUB_APP_PRIVATE_KEY_PATH: rsaKeyPath,
+  GITHUB_WEBHOOK_SECRET: "webhook-secret-for-tests-0123",
 };
 
 describe("loadConfig", () => {
@@ -63,6 +64,7 @@ describe("loadConfig", () => {
         clientSecret: "client-secret-value",
         appId: 123456,
         appSlug: "liman-dev-06",
+        webhookSecret: "webhook-secret-for-tests-0123",
       },
     });
     expect(privateKey.type).toBe("private");
@@ -96,6 +98,7 @@ describe("loadConfig", () => {
     "GITHUB_APP_ID",
     "GITHUB_APP_SLUG",
     "GITHUB_APP_PRIVATE_KEY_PATH",
+    "GITHUB_WEBHOOK_SECRET",
   ])("fails when %s is missing", (name) => {
     const env = Object.fromEntries(Object.entries(validEnv).filter(([key]) => key !== name));
     expect(() => loadConfig(env)).toThrow(new RegExp(`${name}: Required`));
@@ -117,6 +120,7 @@ describe("loadConfig", () => {
     ["SESSION_TTL_HOURS", "0"],
     ["GITHUB_APP_ID", "abc"],
     ["GITHUB_APP_SLUG", "Liman Dev"],
+    ["GITHUB_WEBHOOK_SECRET", "too-short"],
   ])("fails when %s is invalid", (name, value) => {
     expect(() => loadConfig({ ...validEnv, [name]: value })).toThrow(EnvValidationError);
   });
