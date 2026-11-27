@@ -79,10 +79,10 @@ export async function callGitHub<T>(
     }
     req.log.warn({ reason: error.reason, status: error.status }, "github api call failed");
     if (error.reason === "installation_token_http_404") {
-      // Uninstalled on GitHub; the row goes at the next sign-in (webhooks in 1.2).
+      // Uninstalled on GitHub; the installation webhook (or the next sign-in) updates the row.
       sendError(res, 404, "not_found", "Installation no longer exists on GitHub");
     } else if (error.reason === "installation_token_http_403") {
-      // Suspended on GitHub since the last sign-in; `suspended_at` catches up then.
+      // Suspended on GitHub, and the webhook has not been seen yet; `suspended_at` catches up.
       sendError(res, 409, "conflict", "Installation is suspended on GitHub");
     } else if (error.reason === "installation_repos_too_many") {
       sendError(

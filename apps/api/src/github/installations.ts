@@ -7,7 +7,7 @@ export interface SyncResult {
   readonly synced: number;
   /** Rows of this user that GitHub no longer reports, and were deleted. */
   readonly removed: number;
-  /** Rows GitHub no longer reports but apps still point at; left for 1.2's webhook sync. */
+  /** Rows GitHub no longer reports but apps still point at; kept (ADR-0021). */
   readonly keptWithApps: number;
   /** Installations GitHub reports that another Liman user already owns; not taken over. */
   readonly ownedByOthers: number;
