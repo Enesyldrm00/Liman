@@ -1,8 +1,14 @@
-import { PIPELINE_QUEUE, type CleanupAppJob, type JobName } from "@liman/shared";
+import { PIPELINE_QUEUE, type JobName, type PipelineJob } from "@liman/shared";
 import { Queue } from "bullmq";
 
-/** What the API puts on the pipeline queue. Only `cleanup-app` so far (1.1). */
+/** What the API puts on the pipeline queue: `cleanup-app` (1.1) and `build` (1.2). */
 export interface PipelineQueue {
+  /**
+   * Adds a `build` job per build, job ID = build ID, so adding one twice is a no-op. Called
+   * after the builds are committed; if it fails, the reconciler (1.3) re-adds `queued`
+   * builds older than 30 seconds (ROADMAP section 8, scenario 8).
+   */
+  addBuilds(buildIds: readonly string[]): Promise<void>;
   /**
    * Makes sure a `cleanup-app` job exists for the app. Safe to call again: the job ID is
    * the app ID, so a waiting job is not duplicated, and a job that failed is retried.
@@ -20,7 +26,7 @@ export const PIPELINE_JOB_OPTIONS = {
 
 /** Tries once and fails fast, like the API's other Redis client (see redis.ts). */
 export function createPipelineQueue(redisUrl: string): PipelineQueue {
-  const queue = new Queue<CleanupAppJob, void, JobName>(PIPELINE_QUEUE, {
+  const queue = new Queue<PipelineJob, void, JobName>(PIPELINE_QUEUE, {
     connection: { url: redisUrl, maxRetriesPerRequest: 1, commandTimeout: 2_000 },
     skipWaitingForReady: true,
     defaultJobOptions: PIPELINE_JOB_OPTIONS,
@@ -29,8 +35,21 @@ export function createPipelineQueue(redisUrl: string): PipelineQueue {
 }
 
 /** Wraps an existing queue; tests use it with a queue on a test container. */
-export function pipelineQueueFrom(queue: Queue<CleanupAppJob, void, JobName>): PipelineQueue {
+export function pipelineQueueFrom(queue: Queue<PipelineJob, void, JobName>): PipelineQueue {
   return {
+    async addBuilds(buildIds) {
+      if (buildIds.length === 0) {
+        return;
+      }
+      await queue.addBulk(
+        buildIds.map((buildId) => ({
+          name: "build" as const,
+          data: { buildId },
+          opts: { jobId: buildId },
+        })),
+      );
+    },
+
     async ensureCleanupApp(appId) {
       const existing = await queue.getJob(appId);
       if (existing && (await existing.isFailed())) {
