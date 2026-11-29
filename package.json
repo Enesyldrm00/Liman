@@ -29,10 +29,11 @@
     "test": "vitest run",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "stack:up": "docker compose -f infra/compose/compose.yaml up -d --build --wait",
-    "stack:watch": "docker compose -f infra/compose/compose.yaml watch",
+    "stack:up": "docker compose -f infra/compose/compose.yaml --env-file .env up -d --build --wait",
+    "stack:up:host-ports": "docker compose -f infra/compose/compose.yaml -f infra/compose/compose.host-ports.yaml --env-file .env up -d --build --wait",
+    "stack:watch": "docker compose -f infra/compose/compose.yaml --env-file .env watch",
     "stack:webhooks": "docker compose -f infra/compose/compose.yaml --env-file .env --profile webhooks up -d --build smee",
-    "stack:down": "docker compose -f infra/compose/compose.yaml down",
-    "stack:logs": "docker compose -f infra/compose/compose.yaml logs -f"
+    "stack:down": "docker compose -f infra/compose/compose.yaml --env-file .env down",
+    "stack:logs": "docker compose -f infra/compose/compose.yaml --env-file .env logs -f"
   }
 }

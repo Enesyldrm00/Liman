@@ -904,6 +904,7 @@ Ayrı repo, basit bir Node HTTP sunucusu:
 | `LIMAN_BASE_DOMAIN` | localhost | Uygulama adresleri `<sub>.<bu>` olur |
 | `DATABASE_URL` | postgres://… | |
 | `REDIS_URL` | redis://… | |
+| `POSTGRES_PASSWORD` / `REDIS_PASSWORD` | (rastgele hex) | Yalnızca yerel compose stack'i; Postgres ve Redis host portlarında varsayılan olarak yayınlanmıyor (1.3 güvenlik denetimi, ADR-0006) |
 | `LIMAN_ENCRYPTION_KEY` | (32 bayt base64) | Kaybolursa env değerleri kaybolur |
 | `LIMAN_ALLOWED_GITHUB_IDS` | 12345678 | Virgülle ayrılmış GitHub kullanıcı ID'leri |
 | `SESSION_TTL_HOURS` | 168 | |

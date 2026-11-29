@@ -20,6 +20,7 @@
   },
   "dependencies": {
     "@liman/db": "workspace:*",
+    "@liman/github": "workspace:*",
     "@liman/shared": "workspace:*",
     "bullmq": "6.7.10",
     "cookie": "2.0.2",
