@@ -3,7 +3,10 @@
 # synced in by `docker compose watch`, so no bind mounts are needed on Windows/macOS.
 FROM node:26.12.1-alpine
 
-RUN npm install -g pnpm@12.19.0 \
+# git and the docker CLI (with buildx) are for the worker: it clones commits, then builds
+# and pushes images through the host's Docker socket (ROADMAP 1.3, ADR-0006).
+RUN apk add --no-cache git docker-cli docker-cli-buildx \
+  && npm install -g pnpm@12.19.0 \
   && mkdir /repo \
   && chown node:node /repo
 

@@ -134,6 +134,25 @@ services:
   worker:
     <<: *dev-app
     command: ["pnpm", "--filter", "@liman/worker", "dev"]
+    # GitHub App settings and the worker settings come from .env, as for the api.
+    env_file:
+      - path: ../../.env
+        required: false
+    environment:
+      <<: *dev-env
+      GITHUB_APP_PRIVATE_KEY_PATH: /run/secrets/github_app_key
+      # The host's Docker daemon pushes the images, and it reaches the registry through the
+      # port published on the host's loopback (plain http is allowed for localhost).
+      REGISTRY_HOST: localhost:5000
+    secrets: [github_app_key]
+    volumes:
+      # Builds and (from 1.5) app containers go through the host's Docker daemon. Access to
+      # this socket is root on the host, read-only mount or not (ADR-0006). Phase 2 drops it.
+      - /var/run/docker.sock:/var/run/docker.sock
+    # The socket is root:root 0660 on Docker Desktop; group 0 lets the unprivileged "node"
+    # user open it without running the worker as root. On a Linux host use the gid of the
+    # socket's group (`stat -c %g /var/run/docker.sock`).
+    group_add: ["0"]
     depends_on:
       postgres:
         condition: service_healthy
@@ -147,6 +166,7 @@ services:
       watch:
         - { action: sync, path: ../../apps/worker/src, target: /repo/apps/worker/src }
         - { action: sync, path: ../../packages/shared/src, target: /repo/packages/shared/src }
+        - { action: sync, path: ../../packages/db/src, target: /repo/packages/db/src }
         - { action: rebuild, path: ../../pnpm-lock.yaml }
 
   # Relays GitHub webhooks from the smee.io channel to the api (development only; GitHub
