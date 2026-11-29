@@ -251,6 +251,12 @@ export function createGitHubApp(options: GitHubAppOptions): GitHubApp {
 export interface RepoTokens {
   /** A token that can read the contents of `repoId` only. */
   mint(installationId: number, repoId: number): Promise<ExpiringToken>;
+  /**
+   * The repository's current `owner/name`, looked up with a token from {@link mint}. Builds
+   * match apps by repository ID, and the stored name is only for display: after a rename
+   * the old name may already belong to a different repository.
+   */
+  fullName(token: string, repoId: number): Promise<string>;
   /** Revokes `token` on GitHub. Failures are thrown; the token still expires within an hour. */
   revoke(token: string): Promise<void>;
 }
@@ -263,6 +269,22 @@ export function createRepoTokens(options: GitHubAppOptions): RepoTokens {
         repository_ids: [repoId],
         permissions: { contents: "read" },
       }),
+
+    async fullName(token, repoId) {
+      const response = await githubFetch(
+        fetchImpl,
+        "repo",
+        `${GITHUB_API}/repositories/${String(repoId)}`,
+        { headers: { ...GITHUB_HEADERS, authorization: `Bearer ${token}` } },
+        fail,
+      );
+      const body = parse(repoResponseSchema, await readJson(response, "repo", fail), "repo");
+      if (body.id !== repoId) {
+        throw fail("repo_id_mismatch");
+      }
+      repoPath(body.full_name);
+      return body.full_name;
+    },
 
     async revoke(token) {
       const response = await githubFetch(

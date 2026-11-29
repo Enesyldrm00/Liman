@@ -76,8 +76,12 @@ export function runProcess(command: string, args: readonly string[], options: Ru
       try {
         if (group && child.pid !== undefined) {
           process.kill(-child.pid, sig);
-        } else {
-          child.kill(sig);
+        } else if (child.pid !== undefined) {
+          // Windows (local test runs only) has no process groups; taskkill /T ends the tree.
+          spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+            stdio: "ignore",
+            windowsHide: true,
+          }).on("error", () => undefined);
         }
       } catch {
         // Already gone.

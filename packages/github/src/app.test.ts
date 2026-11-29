@@ -326,6 +326,27 @@ describe("repository tokens (worker)", () => {
     expect(String(error)).not.toContain("ghs_echoed_secret");
   });
 
+  it("looks up the repository's current name by ID", async () => {
+    const { repoTokens, calls } = tokens(() => Response.json(repo(4242)));
+    expect(await repoTokens.fullName("ghs_abc", 4242)).toBe("enes/repo-4242");
+    expect(calls[0]).toMatchObject({
+      url: "https://api.github.com/repositories/4242",
+      authorization: "Bearer ghs_abc",
+    });
+  });
+
+  it("rejects a repository answer for another ID or with a strange name", async () => {
+    await expect(
+      tokens(() => Response.json(repo(1))).repoTokens.fullName("ghs_abc", 4242),
+    ).rejects.toMatchObject({ reason: "repo_id_mismatch" });
+    await expect(
+      tokens(() => Response.json({ ...repo(4242), full_name: "../etc" })).repoTokens.fullName(
+        "ghs_abc",
+        4242,
+      ),
+    ).rejects.toMatchObject({ reason: "invalid_repo_name" });
+  });
+
   it("revokes a token with the token itself", async () => {
     const { repoTokens, calls } = tokens(() => new Response(null, { status: 204 }));
     await repoTokens.revoke("ghs_abc");
