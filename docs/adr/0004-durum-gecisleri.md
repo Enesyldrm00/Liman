@@ -26,8 +26,8 @@ Bu taraflar aynı satır üzerinde aynı anda karar verebiliyor. ROADMAP Bölüm
   - `deploying` aşamasında hata + `pending` deployment'ın `failed` olması.
 
   "En fazla bir aktif deployment" kuralını kısmi unique index garanti ediyor. Bu yüzden önce eski deployment `superseded` yapılıyor, sonra yenisi `active`.
-- **Heartbeat de bir sahiplik testi.** Heartbeat güncellemesi 0 satır dönerse build başka biri tarafından bitirilmiş demektir (çoğunlukla reaper). Worker alt süreçleri durduruyor ve satıra yazmıyor.
-- **`deploying` iptal edilmiyor ve zaman aşımına uğramıyor.** Bu aşamaya girmeden hemen önce iptal bayrağı ve zaman aşımı son kez kontrol ediliyor, sonra zamanlayıcılar durduruluyor. Trafik geçişinin yarısında durmak, yarım kalmış bir durum bırakırdı (Bölüm 8).
+- **Heartbeat de bir sahiplik testi.** Heartbeat güncellemesi 0 satır dönerse build başka biri tarafından bitirilmiş demektir (çoğunlukla reaper). Worker alt süreçleri durduruyor ve satıra yazmıyor. `deploying` aşamasında deployer'ın sinyali de tetikleniyor: sahibi olmadığı bir build için konteyner başlatmamalı ya da trafiği çevirmemeli. Sonuç kaydedildikten sonra gelen geç bir heartbeat cevabı yok sayılıyor.
+- **`deploying` iptal edilmiyor ve zaman aşımına uğramıyor.** Bu aşamaya girmeden hemen önce iptal bayrağı ve zaman aşımı son kez kontrol ediliyor, sonra zamanlayıcılar durduruluyor. Bundan sonra gelen iptal ya da zaman aşımı (ör. yolda olan bir bayrak sorgusunun geç cevabı) yok sayılıyor; deploy'u yalnızca kapanış ve sahiplik kaybı durdurabiliyor. Trafik geçişinin yarısında durmak, yarım kalmış bir durum bırakırdı (Bölüm 8).
 - **Deploy kilidi** (uygulama başına Postgres advisory lock) ve eskime kontrolü (senaryo 3 ve 4) 1.5'te `DockerDeployer` ile birlikte geliyor. Karar Bölüm 8'deki gibi: advisory lock, çünkü bağlantı koparsa kilit kendiliğinden düşüyor ve Redis'e ek bir bağımlılık gerekmiyor. 1.3'te pipeline `Deployer.deploy()`'u çağırıp sonucu işliyor; gerçek deployer gelene kadar `DockerDeployer` açık bir mesajla hata veriyor.
 
 ## Elenen alternatifler
@@ -47,4 +47,8 @@ Bu taraflar aynı satır üzerinde aynı anda karar verebiliyor. ROADMAP Bölüm
   - deploy hatasında eski deployment aktif kalıyor
 
   (`transitions.test.ts`, `run-build.test.ts`).
+- **1.5'e devredenler (1.3 incelemesi):**
+  - Silinmekte olan (`deleting`) bir uygulamanın çalışan build'i durdurulmuyor; worker uygulamanın durumuna yalnızca claim'de bakıyor. Build deploy'a ilerleyip `cleanup-app`'ten sonra konteyner başlatabilir. 1.5'te `startDeploy`'un `WHERE`'ine "uygulama `active`" koşulu (`EXISTS`) eklenmeli, ya da DELETE çalışan build'lere iptal bayrağı yazmalı.
+  - Advisory lock gelene kadar aynı uygulamanın iki `finishDeploy`'u çakışırsa ikincisi kısmi unique index'e takılıp "Internal error" ile düşüyor. Veri bozulmuyor; kilit 1.5'te bunu çözüyor.
+  - Deployer, sinyal (kapanış ya da sahiplik kaybı) geldiğinde eski sürümün ayakta kalmasını ve yarım konteynerin temizlenmesini garanti etmeli.
 - **Kırılgan nokta:** Yeni bir geçiş eklenirken beklenen durum `WHERE`'e yazılmazsa koruma kaybolur. Her geçiş bu dosyada toplanıyor, başka yerde `builds.status` yazılmıyor (API'nin `queued → cancelled` geçişi hariç).

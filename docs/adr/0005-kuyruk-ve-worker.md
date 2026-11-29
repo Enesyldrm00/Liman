@@ -19,18 +19,20 @@ ROADMAP Bölüm 9 mekanizmaları sayıyor. 1.3'te bunların nasıl birleşeceği
 
 - **Gerçeğin kaynağı Postgres, Redis yalnızca bir "uyandırma" kanalı.** İşin içinde yalnızca `buildId` var. Worker her şeyi DB'den okuyor ve önce claim yapıyor (ADR-0004). Redis'teki bir iş kaybolsa, çift gelse ya da geç gelse bile sonuç DB'deki koşullu geçişlerle belirleniyor.
 - **İş kimliği = build kimliği.** Aynı iş iki kez eklenemiyor. API'nin, reconciler'ın ve BullMQ'nun tekrarları zararsız.
-- **Deneme sayısı 1.** Başarısız bir build otomatik tekrar edilmiyor. Çoğu hata (bozuk Dockerfile, kırık commit) deterministik; tekrar sadece kaynak harcar ve logu karıştırır. Kullanıcı yeniden tetikliyor. Tamamlanan son 1000 iş saklanıyor. `PIPELINE_JOB_OPTIONS` artık `@liman/shared`'da, API ve worker aynı ayarı kullanıyor.
+- **Deneme sayısı 1.** Başarısız bir build otomatik tekrar edilmiyor. Çoğu hata (bozuk Dockerfile, kırık commit) deterministik; tekrar sadece kaynak harcar ve logu karıştırır. Kullanıcı yeniden tetikliyor. Tamamlanan ve başarısız olan işlerden son 1000'er tanesi saklanıyor; silinen bir iş zararsız, çünkü API ve reconciler eksik işi aynı kimlikle yeniden ekliyor. `PIPELINE_JOB_OPTIONS` artık `@liman/shared`'da, API ve worker aynı ayarı kullanıyor.
 - **Heartbeat:** Çalışan build için 10 saniyede bir `heartbeat_at` güncelleniyor.
 - **Reaper:** Worker açılışında ve dakikada bir çalışıyor. Heartbeat'i 60 saniyeden eski olan ve hâlâ `cloning/building/pushing/deploying` aşamasındaki build'ler `failed ("worker lost")` oluyor (senaryo 6). Varsa `pending` deployment'ları da `failed` oluyor. Her worker bu turu çalıştırıyor; koşullu güncelleme sayesinde bunda sakınca yok.
 - **Reconciler:** Aynı turda çalışıyor. 30 saniyeden eski `queued` build'lerin işleri yeniden ekleniyor (senaryo 8).
   - İş hâlâ bekliyor ya da çalışıyorsa ekleme etkisiz.
   - İş, build claim edilemeden **başarısız olmuşsa** (ör. işleyici Postgres'e ulaşamadı) `retry` ediliyor.
-  - İş **tamamlanmışsa** ama build hâlâ `queued`'daysa kaldırılıp yeniden ekleniyor.
+  - İş **tamamlanmışsa** (ya da durumu bilinmiyorsa) ama build hâlâ `queued`'daysa kaldırılıp yeniden ekleniyor.
 
-  Bu iki son durum gerekli, çünkü aynı kimlikle duran bir iş yeni eklemeyi sessizce yutar.
+  Bu son durumlar gerekli, çünkü aynı kimlikle duran bir iş yeni eklemeyi sessizce yutar. Her build ayrı ele alınıyor: birindeki hata (ör. başka bir worker aynı işi bir an önce `retry` etti) loglanıyor ve turun geri kalanı devam ediyor.
 - **İptal:** API, kuyrukta olmayan build'ler için Redis'e `liman:build:<id>:cancel` yazıyor (TTL 1 saat). Worker bu anahtara adım aralarında ve uzun adımlarda saniyede bir bakıyor. Görünce `AbortController` tetikleniyor ve alt sürecin **bütün süreç grubu** öldürülüyor: önce SIGTERM, 5 saniye sonra SIGKILL. `git fetch` ve `docker build` kendi yardımcı süreçlerini başlatıyor; yalnızca ebeveyni öldürmek onları çalışır bırakırdı.
 - **Zaman aşımı:** Clone, build ve push için toplam `BUILD_TIMEOUT_SECONDS` (varsayılan 600). Aşılırsa iptal mekanizması kullanılıyor ve build `failed`, mesajı "timeout: …" oluyor. Deploy bu süreye dahil değil.
-- **Düzgün kapanış:** SIGTERM gelince önce bakım döngüsü duruyor, sonra `worker.close()` yeni iş almayı kesip çalışanları bekliyor. 30 saniye dolunca her build'in dinlediği kapanış sinyali tetikleniyor ve build'ler `failed ("worker shutdown")` olarak kaydediliyor. Bağlantılar bundan sonra kapanıyor.
+- **Düzgün kapanış:** SIGTERM gelince `worker.close()` hemen başlıyor: yeni iş alınmıyor ve 30 saniyelik süre o anda başlıyor. Bakım döngüsü aynı anda duruyor, süren bir prune iptal ediliyor. Prune kendi zincirinde çalıştığı için reaper ve reconciler turlarını da hiç bekletmiyor. 30 saniye dolunca her build'in dinlediği kapanış sinyali tetikleniyor ve build'ler `failed ("worker shutdown")` olarak kaydediliyor. Bağlantılar bundan sonra kapanıyor.
+- **Kapanışta `deploying`.** Bölüm 8 "deploying iptal edilemez, tamamlanır", Bölüm 9 "30 saniye sonra failed" diyor. İkisi kapanışta çakışıyor ve Bölüm 9 seçildi: süre dolunca deployer'ın sinyali de tetikleniyor ve build `failed (deploying)` oluyor. Süreç zaten bitmek üzere; kaydetmeden ölmektense kaydedip bitmek daha iyi. Karşılığında 1.5'teki deployer şunu garanti etmeli: sinyal gelince eski sürüm ayakta kalır ve yarım bıraktığı konteyner temizlenir.
+- **Redis bir kesinti nedeni değil.** İptal bayrağı okunamazsa (adım arasında ya da saniyelik kontrolde) uyarı loglanıyor ve build sürüyor; bir sonraki kontrolde bayrak görülür.
 - **1.5'e kadar `cleanup-app` ve `deploy` işleri** "1.5'te geliyor" hatasıyla `failed` oluyor. API'deki DELETE tekrarı başarısız işi zaten `retry` ediyor (1.1), bu yüzden 1.5'ten sonra silme tekrar denenebilir.
 
 ## Elenen alternatifler
