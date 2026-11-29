@@ -154,6 +154,9 @@ services:
     # user open it without running the worker as root. On a Linux host use the gid of the
     # socket's group (`stat -c %g /var/run/docker.sock`).
     group_add: ["0"]
+    # On SIGTERM running builds get 30 s before they are failed (ROADMAP section 9, ADR-0005).
+    # Docker's default of 10 s would SIGKILL the worker before it could record that.
+    stop_grace_period: 40s
     depends_on:
       postgres:
         condition: service_healthy
