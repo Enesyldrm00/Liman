@@ -10,3 +10,17 @@ export type JobName = (typeof JOB_NAMES)[number];
 export interface CleanupAppJob {
   appId: string;
 }
+
+/** `build`: run the pipeline for a `queued` build. */
+export interface BuildJob {
+  buildId: string;
+}
+
+export type PipelineJob = CleanupAppJob | BuildJob;
+
+/**
+ * Redis key the API sets to ask the worker to stop an active build (ROADMAP section 9).
+ * The worker checks it between steps and once a second during long ones.
+ */
+export const buildCancelKey = (buildId: string) => `liman:build:${buildId}:cancel`;
+export const BUILD_CANCEL_TTL_SECONDS = 3600;

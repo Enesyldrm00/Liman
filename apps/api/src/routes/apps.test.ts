@@ -140,6 +140,7 @@ const config: Config = {
     clientSecret: "unused",
     appId: 1,
     appSlug: "liman-test",
+    webhookSecret: "webhook-secret-for-tests-0123",
     privateKey: createSecretKey(randomBytes(32)),
   },
 };

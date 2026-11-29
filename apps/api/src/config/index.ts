@@ -80,6 +80,8 @@ const envSchema = z
     GITHUB_APP_ID: intSchema(1, Number.MAX_SAFE_INTEGER),
     GITHUB_APP_SLUG: appSlugSchema,
     GITHUB_APP_PRIVATE_KEY_PATH: privateKeyFileSchema,
+    // Signs webhook deliveries (HMAC-SHA256). Short secrets are easy to brute-force.
+    GITHUB_WEBHOOK_SECRET: z.string().min(20, "Must be at least 20 characters"),
   })
   // Production cookies are Secure and `__Host-` prefixed, which only works over HTTPS.
   // Over plain http sign-in would silently fail, and without the prefix an app on a
@@ -116,6 +118,8 @@ export interface Config {
     readonly appSlug: string;
     /** Signs App JWTs. Never logged; a KeyObject does not serialise its key material. */
     readonly privateKey: KeyObject;
+    /** Verifies `X-Hub-Signature-256` on webhook deliveries. Never logged. */
+    readonly webhookSecret: string;
   };
 }
 
@@ -139,6 +143,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       appId: parsed.GITHUB_APP_ID,
       appSlug: parsed.GITHUB_APP_SLUG,
       privateKey: parsed.GITHUB_APP_PRIVATE_KEY_PATH,
+      webhookSecret: parsed.GITHUB_WEBHOOK_SECRET,
     }),
   });
 }

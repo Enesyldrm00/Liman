@@ -162,6 +162,7 @@ function makeConfig(overrides: Partial<Config> = {}): Config {
       clientSecret: "unused",
       appId: 1,
       appSlug: "liman-test",
+      webhookSecret: "webhook-secret-for-tests-0123",
       privateKey: APP_KEY,
     },
     ...overrides,

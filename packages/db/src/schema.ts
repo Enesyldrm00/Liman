@@ -115,7 +115,7 @@ export const apps = pgTable(
     ownerId: uuid("owner_id")
       .notNull()
       .references(() => users.id, { onDelete: "restrict" }),
-    // What happens to apps when an installation is removed is decided in 1.2 (webhook sync).
+    // An installation removed on GitHub keeps its row while apps use it (ADR-0021).
     installationRef: uuid("installation_ref")
       .notNull()
       .references(() => githubInstallations.id, { onDelete: "restrict" }),

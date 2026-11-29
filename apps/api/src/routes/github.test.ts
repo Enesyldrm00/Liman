@@ -215,6 +215,7 @@ const config: Config = {
     clientSecret: "unused",
     appId: APP_ID,
     appSlug: "liman-test",
+    webhookSecret: "webhook-secret-for-tests-0123",
     privateKey,
   },
 };

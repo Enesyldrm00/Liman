@@ -161,6 +161,53 @@ If the ping is missing, check the Webhook URL and that **Active** is checked, th
 
 Changing the repository selection later sends an `installation_repositories` delivery.
 
+## 7. Receive webhooks locally
+
+Since 1.2 the API accepts deliveries at `POST /api/webhooks/github`. GitHub cannot reach `localhost`, so a forwarder in the local stack reads your smee.io channel and posts each delivery to the api container.
+
+1. Make sure `.env` has `SMEE_URL` (your channel, step 1) and `GITHUB_WEBHOOK_SECRET` (the same value as the App's **Webhook secret**). The API refuses to start without the secret.
+2. Start the stack, then the forwarder:
+
+   ```sh
+   pnpm stack:up
+   pnpm stack:webhooks   # the `smee` service; it is not part of stack:up
+   docker logs -f liman-smee-1
+   ```
+
+   The log says `Forwarding https://smee.io/… to http://api:3000/api/webhooks/github`. Only `SMEE_URL` is passed to this container, none of the other values in `.env`.
+
+3. Check the signature path: in the App settings, open **Advanced → Recent Deliveries** and **Redeliver** a recent `push`. The api log shows `POST /api/webhooks/github` answered 202 (`push ignored`, no app on that branch yet) or 200. A 401 there means the secrets differ (`GITHUB_WEBHOOK_SECRET` vs the App's **Webhook secret**).
+4. Create an app in the panel for a repository and branch, then push a commit to that branch. The api logs `push queued builds` with `builds: 1`, and a `queued` row appears in `builds`:
+
+   ```sh
+   docker exec liman-postgres-1 psql -U liman -d liman -c \
+     "select status, commit_sha, commit_message from builds order by queued_at desc limit 5"
+   ```
+
+   Until the worker arrives (1.3), the build stays `queued` and its job waits in Redis.
+
+What the endpoint answers:
+
+| Delivery                                                   | Status | Body                                                |
+| ---------------------------------------------------------- | ------ | --------------------------------------------------- |
+| `Content-Encoding` set (compressed body) | 415 | error, body not read |
+| Signature missing or wrong                                 | 401    | error, nothing written                              |
+| `ping`                                                     | 200    | `{"status":"pong"}`                                 |
+| `push` to the branch of an active app | 200 | `{"status":"queued","builds":n,"alreadyBuilt":m}`; `already_built` when every app built this commit before |
+| `push` to another branch, a tag or a deleted branch        | 202    | `{"status":"ignored","reason":…}`, nothing written  |
+| The same `X-GitHub-Delivery` again                         | 200    | `{"status":"duplicate"}`                            |
+| `installation` `deleted`, `suspend`, `unsuspend` for a known installation | 200 | what was done |
+| `installation` `created`, another action, an unknown installation or another App | 202 | `{"status":"ignored"}` |
+| Any other event                                            | 202    | `{"status":"ignored"}`                              |
+
+Notes:
+
+- smee.io parses each delivery and the client sends it on as re-encoded JSON, not as the bytes GitHub signed. For GitHub's compact JSON this has been byte-for-byte the same so far (checked in 1.2 with real push deliveries), so the signature verifies. If a delivery answers 401 through smee but the secrets match, the re-encoding is the first suspect. In production GitHub posts to the API directly and this does not apply.
+- **Redeliver** sends the same `X-GitHub-Delivery`, so the API answers `duplicate` for a delivery it already handled. To test again, push a new commit.
+- Anyone with the channel URL can read the deliveries on its page, signatures included. The signature does not cover `X-GitHub-Delivery`, so a replay with a fresh ID is possible; the API does not build the same commit twice for an app, which takes the value out of that. Two replays still work: an old push re-sent for an app created after it, and an old commit pushed again after a newer one (the guard sees it as built and does not rebuild it, so the newer version stays live). Treat the channel URL like a secret and rotate it if it leaks (below).
+- The smee container is on its own `liman-webhooks` network with the api only; it cannot reach Postgres or Redis.
+- Stop the forwarder with `docker compose -f infra/compose/compose.yaml --profile webhooks stop smee`.
+
 ## Rotating credentials
 
 - **Private key:** generate a new key, replace `secrets/app.pem`, restart api and worker, then delete the old key on GitHub.

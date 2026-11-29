@@ -6,12 +6,20 @@ import { appsRouter, type AppRouteDeps } from "./apps.js";
 import { authRouter, type AuthRouteDeps } from "./auth.js";
 import { envRouter, type EnvRouteDeps } from "./env.js";
 import { githubRouter, type GitHubRouteDeps } from "./github.js";
+import { webhookRouter, type WebhookRouteDeps } from "../webhooks/router.js";
 
-export type ApiDeps = AuthRouteDeps & GitHubRouteDeps & AppRouteDeps & EnvRouteDeps;
+export type ApiDeps = AuthRouteDeps &
+  GitHubRouteDeps &
+  AppRouteDeps &
+  EnvRouteDeps &
+  WebhookRouteDeps;
 
 /** Mounts everything under `/api`. Pass the result to `createApp({ registerRoutes })`. */
 export function apiRoutes(deps: ApiDeps): (app: Express) => void {
   return (app) => {
+    // GitHub webhooks first: no Origin, no cookie; the HMAC signature is the check
+    // (ADR-0003). Everything after this needs the panel's Origin on writes.
+    app.use("/api", webhookRouter(deps));
     // Order matters: reject cross-origin writes before any session lookup or handler runs.
     app.use("/api", requireSameOrigin(deps.config.publicUrl));
     app.use(
