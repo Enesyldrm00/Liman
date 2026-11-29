@@ -313,4 +313,38 @@ describe("reconciler (scenario 8)", () => {
     await stop();
     expect(fakeBuilder.pruneCount()).toBe(prunesBefore + 1);
   });
+
+  it("does not let a long prune hold up the reaper, and aborts it on stop", async () => {
+    const { app } = await seedApp(testDb.client);
+    const lost = await seedBuild(testDb.client, app.id, { status: "building", secondsAgo: 90 });
+    let pruneAborted = false;
+    const slowBuilder = {
+      build: () => Promise.reject(new Error("not used")),
+      prune: (signal: AbortSignal) =>
+        new Promise<void>((_resolve, reject) => {
+          signal.addEventListener("abort", () => {
+            pruneAborted = true;
+            reject(new Error("stopped"));
+          });
+        }),
+    };
+
+    const stop = startMaintenance({
+      db: testDb.client.db,
+      queue,
+      builder: slowBuilder,
+      logger: silent,
+    });
+    // The prune never finishes on its own, yet the reaper still ran.
+    await waitFor(
+      () => statusOf(lost.id),
+      (s) => s === "failed",
+      3_000,
+    );
+
+    const started = Date.now();
+    await stop();
+    expect(pruneAborted).toBe(true);
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
 });

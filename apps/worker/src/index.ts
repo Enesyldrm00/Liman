@@ -78,8 +78,9 @@ async function shutdown(signal: string): Promise<void> {
   shuttingDown = true;
   logger.info({ signal }, "shutting down: no new jobs, waiting for running builds");
   try {
-    await stopMaintenance();
-    await worker.close();
+    // Stop taking jobs first; the grace period for running builds starts now (ROADMAP
+    // section 9). Maintenance stops alongside: a running prune is aborted.
+    await Promise.all([worker.close(), stopMaintenance()]);
     await Promise.allSettled([queue.close(), redis.quit(), dbClient.close()]);
     logger.info("worker stopped");
     process.exit(0);

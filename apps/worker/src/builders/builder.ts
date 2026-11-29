@@ -38,8 +38,11 @@ export interface Builder {
    * missing, build failed), or with `AbortedError` once `hooks.signal` is aborted.
    */
   build(spec: BuildSpec, hooks: BuildHooks): Promise<string>;
-  /** Frees disk the builder leaves behind (build cache, old images). Run periodically. */
-  prune(): Promise<void>;
+  /**
+   * Frees disk the builder leaves behind (build cache, old images). Run periodically;
+   * aborting `signal` (worker shutdown) stops it.
+   */
+  prune(signal: AbortSignal): Promise<void>;
 }
 
 /** Image name without tag or digest (ROADMAP 1.3): `<registry>/liman/app-<appId>`. */

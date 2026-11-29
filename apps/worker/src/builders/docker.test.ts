@@ -167,6 +167,6 @@ describe("DockerBuilder", () => {
   );
 
   it("prunes the build cache and old Liman images", async () => {
-    await expect(builder().prune()).resolves.toBeUndefined();
+    await expect(builder().prune(new AbortController().signal)).resolves.toBeUndefined();
   }, 120_000);
 });

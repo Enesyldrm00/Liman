@@ -72,7 +72,9 @@ export async function runMaintenance(deps: {
  * Runs maintenance at startup and every minute, and prunes the builder's leftovers (Docker
  * build cache, unused images) at startup and every hour, so they do not fill the disk
  * (ROADMAP 1.3, section 13). Every worker runs these; the conditional updates make that
- * safe. Returns a stop function that waits for a round in progress.
+ * safe. A prune runs on its own: it can take minutes and must not hold up the reaper and
+ * the reconciler. A round is skipped while the previous one of its kind is still going.
+ * Returns a stop function: it aborts a running prune and waits for both to settle.
  */
 export function startMaintenance(deps: {
   db: Database;
@@ -82,31 +84,39 @@ export function startMaintenance(deps: {
   intervalMs?: number;
   pruneIntervalMs?: number;
 }): () => Promise<void> {
-  let running: Promise<void> = Promise.resolve();
-  let stopped = false;
+  const stopping = new AbortController();
+  let maintenance: Promise<void> | null = null;
+  let pruning: Promise<void> | null = null;
+
   const round = () => {
-    if (stopped) return;
-    running = running.then(() => runMaintenance(deps));
+    if (stopping.signal.aborted || maintenance) return;
+    maintenance = runMaintenance(deps).finally(() => {
+      maintenance = null;
+    });
   };
   const prune = () => {
-    if (stopped) return;
-    running = running.then(async () => {
-      try {
-        await deps.builder.prune();
+    if (stopping.signal.aborted || pruning) return;
+    pruning = deps.builder
+      .prune(stopping.signal)
+      .then(() => {
         deps.logger.info("pruned build cache and unused images");
-      } catch (error) {
+      })
+      .catch((error: unknown) => {
+        if (stopping.signal.aborted) return;
         deps.logger.error({ errorMessage: (error as Error).message }, "prune failed");
-      }
-    });
+      })
+      .finally(() => {
+        pruning = null;
+      });
   };
   round();
   prune();
   const maintenanceTimer = setInterval(round, deps.intervalMs ?? MAINTENANCE_INTERVAL_MS);
   const pruneTimer = setInterval(prune, deps.pruneIntervalMs ?? PRUNE_INTERVAL_MS);
   return async () => {
-    stopped = true;
+    stopping.abort();
     clearInterval(maintenanceTimer);
     clearInterval(pruneTimer);
-    await running;
+    await Promise.all([maintenance, pruning]);
   };
 }

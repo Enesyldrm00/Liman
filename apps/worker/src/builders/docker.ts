@@ -202,8 +202,12 @@ export function createDockerBuilder(options: DockerBuilderOptions): Builder {
       }
     },
 
-    async prune() {
-      const quiet = { env, signal: AbortSignal.timeout(10 * 60_000), onLine: () => undefined };
+    async prune(signal) {
+      const quiet = {
+        env,
+        signal: AbortSignal.any([signal, AbortSignal.timeout(10 * 60_000)]),
+        onLine: () => undefined,
+      };
       for (const args of [
         ["builder", "prune", "--force", "--filter", `until=${PRUNE_OLDER_THAN}`],
         [
@@ -218,6 +222,9 @@ export function createDockerBuilder(options: DockerBuilderOptions): Builder {
         ],
       ]) {
         const result = await runProcess(docker, args, quiet);
+        if (result.aborted) {
+          throw new Error(`docker ${args.slice(0, 2).join(" ")} stopped`);
+        }
         if (result.code !== 0) {
           throw new Error(
             `docker ${args.slice(0, 2).join(" ")} exited with ${String(result.code)}`,
