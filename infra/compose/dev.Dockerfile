@@ -3,7 +3,10 @@
 # synced in by `docker compose watch`, so no bind mounts are needed on Windows/macOS.
 FROM node:26.12.1-alpine
 
-RUN npm install -g pnpm@12.19.0 \
+# git and the docker CLI (with buildx) are for the worker: it clones commits, then builds
+# and pushes images through the host's Docker socket (ROADMAP 1.3, ADR-0006).
+RUN apk add --no-cache git docker-cli docker-cli-buildx \
+  && npm install -g pnpm@12.19.0 \
   && mkdir /repo \
   && chown node:node /repo
 
@@ -18,6 +21,7 @@ COPY --chown=node:node apps/worker/package.json apps/worker/
 COPY --chown=node:node apps/web/package.json apps/web/
 COPY --chown=node:node packages/shared/package.json packages/shared/
 COPY --chown=node:node packages/db/package.json packages/db/
+COPY --chown=node:node packages/github/package.json packages/github/
 RUN pnpm install --frozen-lockfile
 
 COPY --chown=node:node . .

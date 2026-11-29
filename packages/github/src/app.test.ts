@@ -1,6 +1,6 @@
 import { generateKeyPairSync, verify } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { GitHubApiError, MAX_REPO_SCAN_PAGES, createGitHubApp } from "./app.js";
+import { GitHubApiError, MAX_REPO_SCAN_PAGES, createGitHubApp, createRepoTokens } from "./app.js";
 
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const NOW = new Date("2026-11-26T12:00:00Z");
@@ -287,5 +287,84 @@ describe("getBranch", () => {
     await expect(gh.getBranch(7, "enes/app", "main")).rejects.toMatchObject({
       reason: "branch_http_500",
     });
+  });
+});
+
+describe("repository tokens (worker)", () => {
+  function tokens(handler: Handler) {
+    const fake = fakeFetch(handler);
+    return {
+      ...fake,
+      repoTokens: createRepoTokens({ appId: 99, privateKey, fetch: fake.impl, now: () => NOW }),
+    };
+  }
+
+  it("mints a fresh token for one repository with contents: read, every time", async () => {
+    const { repoTokens, calls } = tokens(() => tokenResponse());
+    const first = await repoTokens.mint(7, 4242);
+    const second = await repoTokens.mint(7, 4242);
+
+    expect(first.token).not.toBe(second.token);
+    expect(first.expiresAt).toEqual(new Date(NOW.getTime() + 3600_000));
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toMatchObject({
+      method: "POST",
+      url: "https://api.github.com/app/installations/7/access_tokens",
+    });
+    expect(calls[0]?.authorization).toMatch(/^Bearer [\w-]+\.[\w-]+\.[\w-]+$/);
+    expect(JSON.parse(calls[0]?.body ?? "")).toEqual({
+      repository_ids: [4242],
+      permissions: { contents: "read" },
+    });
+  });
+
+  it("fails with a reason that does not quote GitHub's answer", async () => {
+    const { repoTokens } = tokens(() => new Response("ghs_echoed_secret", { status: 422 }));
+    const error = await repoTokens.mint(7, 4242).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(GitHubApiError);
+    expect(error).toMatchObject({ reason: "installation_token_http_422", status: 422 });
+    expect(String(error)).not.toContain("ghs_echoed_secret");
+  });
+
+  it("looks up the repository's current name by ID", async () => {
+    const { repoTokens, calls } = tokens(() => Response.json(repo(4242)));
+    expect(await repoTokens.fullName("ghs_abc", 4242)).toBe("enes/repo-4242");
+    expect(calls[0]).toMatchObject({
+      url: "https://api.github.com/repositories/4242",
+      authorization: "Bearer ghs_abc",
+    });
+  });
+
+  it("rejects a repository answer for another ID or with a strange name", async () => {
+    await expect(
+      tokens(() => Response.json(repo(1))).repoTokens.fullName("ghs_abc", 4242),
+    ).rejects.toMatchObject({ reason: "repo_id_mismatch" });
+    await expect(
+      tokens(() => Response.json({ ...repo(4242), full_name: "../etc" })).repoTokens.fullName(
+        "ghs_abc",
+        4242,
+      ),
+    ).rejects.toMatchObject({ reason: "invalid_repo_name" });
+  });
+
+  it("revokes a token with the token itself", async () => {
+    const { repoTokens, calls } = tokens(() => new Response(null, { status: 204 }));
+    await repoTokens.revoke("ghs_abc");
+    expect(calls).toEqual([
+      expect.objectContaining({
+        method: "DELETE",
+        url: "https://api.github.com/installation/token",
+        authorization: "Bearer ghs_abc",
+      }),
+    ]);
+  });
+
+  it("treats an already invalid token as revoked and reports other failures", async () => {
+    await expect(
+      tokens(() => new Response(null, { status: 401 })).repoTokens.revoke("ghs_old"),
+    ).resolves.toBeUndefined();
+    await expect(
+      tokens(() => new Response(null, { status: 500 })).repoTokens.revoke("ghs_abc"),
+    ).rejects.toMatchObject({ reason: "revoke_token_http_500" });
   });
 });

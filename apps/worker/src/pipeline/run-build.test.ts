@@ -1,0 +1,414 @@
+/**
+ * The build pipeline against a real Postgres, with the fake Builder and Deployer
+ * (ROADMAP section 14). Timings are shortened; the logic is the same as in production.
+ */
+import { builds } from "@liman/db";
+import { eq } from "drizzle-orm";
+import { pino } from "pino";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import type { Builder } from "../builders/builder.js";
+import { createFakeBuilder } from "../builders/fake.js";
+import { DOCKER_DEPLOYER_PENDING_MESSAGE, createDockerDeployer } from "../deployers/docker.js";
+import { createFakeDeployer } from "../deployers/fake.js";
+import {
+  deploymentsOf,
+  getBuild,
+  seedApp,
+  seedBuild,
+  startTestDb,
+  truncateAll,
+  type TestDb,
+} from "../test/db.js";
+import {
+  APP_DELETING_MESSAGE,
+  CANCELLED_MESSAGE,
+  INTERNAL_ERROR_MESSAGE,
+  SHUTDOWN_MESSAGE,
+  SUSPENDED_MESSAGE,
+  runBuild,
+  timeoutMessage,
+  type PipelineDeps,
+} from "./run-build.js";
+import { WORKER_LOST_MESSAGE, reapLostBuilds } from "./transitions.js";
+
+let testDb: TestDb;
+const fakeBuilder = createFakeBuilder();
+const fakeDeployer = createFakeDeployer();
+const flags = new Set<string>();
+
+beforeAll(async () => {
+  testDb = await startTestDb();
+});
+
+afterAll(async () => {
+  await testDb.stop();
+});
+
+beforeEach(async () => {
+  await truncateAll(testDb.client);
+  fakeBuilder.set({});
+  fakeDeployer.set({});
+  flags.clear();
+});
+
+function deps(overrides: Partial<PipelineDeps> = {}): PipelineDeps {
+  return {
+    db: testDb.client.db,
+    cancelFlags: { isSet: (id) => Promise.resolve(flags.has(id)) },
+    builder: fakeBuilder.builder,
+    deployer: fakeDeployer.deployer,
+    logger: pino({ level: "silent" }),
+    timing: { heartbeatMs: 50, cancelPollMs: 20, buildTimeoutMs: 5_000 },
+    ...overrides,
+  };
+}
+
+const never = () => new AbortController().signal;
+
+/**
+ * Reaper tests age the heartbeat by hand; a fast heartbeat would write it back before the
+ * reaper looks. Losing the build is then noticed at the next beat, within half a second.
+ */
+const SLOW_HEARTBEAT = { heartbeatMs: 500, cancelPollMs: 20, buildTimeoutMs: 30_000 };
+
+/** Waits until the build reaches `status` (polling the row). */
+async function waitForStatus(id: string, status: string, timeoutMs = 5_000) {
+  const until = Date.now() + timeoutMs;
+  while (Date.now() < until) {
+    if ((await getBuild(testDb.client, id)).status === status) return;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  throw new Error(`build ${id} never reached ${status}`);
+}
+
+describe("happy path", () => {
+  it("goes queued → cloning → building → pushing → deploying → succeeded", async () => {
+    const { app } = await seedApp(testDb.client);
+    const build = await seedBuild(testDb.client, app.id);
+    const seen: string[] = [];
+    fakeBuilder.set({ stageMs: 30 });
+    const watcher = setInterval(() => {
+      void getBuild(testDb.client, build.id).then((row) => {
+        if (seen.at(-1) !== row.status) seen.push(row.status);
+      });
+    }, 5);
+
+    const outcome = await runBuild(deps(), build.id, never());
+    clearInterval(watcher);
+
+    expect(outcome).toBe("succeeded");
+    expect(seen).toEqual(expect.arrayContaining(["cloning", "building", "pushing"]));
+    const row = await getBuild(testDb.client, build.id);
+    expect(row).toMatchObject({ status: "succeeded", failedStage: null, errorMessage: null });
+    expect(row.imageRef).toMatch(new RegExp(`/liman/app-${app.id}@sha256:[0-9a-f]{64}$`));
+    expect(row.finishedAt).not.toBeNull();
+
+    const rows = await deploymentsOf(testDb.client, app.id);
+    expect(rows).toEqual([
+      expect.objectContaining({ status: "active", kind: "build", imageRef: row.imageRef }),
+    ]);
+    expect(fakeDeployer.deployed.at(-1)).toMatchObject({
+      appId: app.id,
+      buildId: build.id,
+      deploymentId: rows[0]?.id,
+      imageRef: row.imageRef,
+      port: 3000,
+      healthPath: "/healthz",
+    });
+  });
+
+  it("keeps a single active deployment across builds", async () => {
+    const { app } = await seedApp(testDb.client);
+    for (const sha of ["1", "2", "3"]) {
+      const build = await seedBuild(testDb.client, app.id, { commitSha: sha.repeat(40) });
+      expect(await runBuild(deps(), build.id, never())).toBe("succeeded");
+    }
+    const statuses = (await deploymentsOf(testDb.client, app.id)).map((row) => row.status);
+    expect(statuses).toEqual(["superseded", "superseded", "active"]);
+  });
+
+  it("passes the build's commit, repository and installation to the builder", async () => {
+    const { app, installation } = await seedApp(testDb.client);
+    const build = await seedBuild(testDb.client, app.id, { commitSha: "c".repeat(40) });
+    await runBuild(deps(), build.id, never());
+    expect(fakeBuilder.runs.at(-1)).toEqual({
+      buildId: build.id,
+      appId: app.id,
+      commitSha: "c".repeat(40),
+      repo: { installationId: installation.installationId, repoId: app.repoId },
+    });
+  });
+});
+
+describe("claim", () => {
+  it("skips a build that is no longer queued (scenario 1: superseded before the worker got it)", async () => {
+    const { app } = await seedApp(testDb.client);
+    const build = await seedBuild(testDb.client, app.id, { status: "cancelled" });
+    const runsBefore = fakeBuilder.runs.length;
+
+    expect(await runBuild(deps(), build.id, never())).toBe("skipped");
+    expect(fakeBuilder.runs).toHaveLength(runsBefore);
+    expect((await getBuild(testDb.client, build.id)).status).toBe("cancelled");
+  });
+
+  it("skips the second run when BullMQ hands the same job out twice", async () => {
+    const { app } = await seedApp(testDb.client);
+    const build = await seedBuild(testDb.client, app.id);
+    const outcomes = await Promise.all([
+      runBuild(deps(), build.id, never()),
+      runBuild(deps(), build.id, never()),
+    ]);
+    expect(outcomes.sort()).toEqual(["skipped", "succeeded"]);
+    expect(await deploymentsOf(testDb.client, app.id)).toHaveLength(1);
+  });
+
+  it("cancels the build of an app that is being deleted", async () => {
+    const { app } = await seedApp(testDb.client, { status: "deleting" });
+    const build = await seedBuild(testDb.client, app.id);
+    expect(await runBuild(deps(), build.id, never())).toBe("cancelled");
+    expect(await getBuild(testDb.client, build.id)).toMatchObject({
+      status: "cancelled",
+      errorMessage: APP_DELETING_MESSAGE,
+    });
+  });
+
+  it("fails in cloning when the installation is suspended", async () => {
+    const { app } = await seedApp(testDb.client, { suspended: true });
+    const build = await seedBuild(testDb.client, app.id);
+    expect(await runBuild(deps(), build.id, never())).toBe("failed");
+    expect(await getBuild(testDb.client, build.id)).toMatchObject({
+      status: "failed",
+      failedStage: "cloning",
+      errorMessage: SUSPENDED_MESSAGE,
+    });
+  });
+});
+
+describe("cancellation (scenario 2)", () => {
+  it.each(["cloning", "building", "pushing"] as const)(
+    "stops a build in %s within a second of the flag being set",
+    async (stage) => {
+      const { app } = await seedApp(testDb.client);
+      const build = await seedBuild(testDb.client, app.id);
+      fakeBuilder.set({ hangIn: stage });
+      const running = runBuild(
+        deps({ timing: { heartbeatMs: 50, cancelPollMs: 1_000, buildTimeoutMs: 60_000 } }),
+        build.id,
+        never(),
+      );
+      await waitForStatus(build.id, stage);
+
+      const flaggedAt = Date.now();
+      flags.add(build.id);
+      expect(await running).toBe("cancelled");
+      // ROADMAP section 8: at most one second.
+      expect(Date.now() - flaggedAt).toBeLessThan(1_500);
+      expect(await getBuild(testDb.client, build.id)).toMatchObject({
+        status: "cancelled",
+        failedStage: null,
+        errorMessage: CANCELLED_MESSAGE,
+      });
+      expect(await deploymentsOf(testDb.client, app.id)).toHaveLength(0);
+    },
+  );
+
+  it("checks the flag between steps too", async () => {
+    const { app } = await seedApp(testDb.client);
+    const build = await seedBuild(testDb.client, app.id);
+    flags.add(build.id);
+    expect(await runBuild(deps(), build.id, never())).toBe("cancelled");
+    expect(await getBuild(testDb.client, build.id)).toMatchObject({ status: "cancelled" });
+  });
+
+  it("does not cancel a build in deploying (section 8: deploying is not cancellable)", async () => {
+    const { app } = await seedApp(testDb.client);
+    const build = await seedBuild(testDb.client, app.id);
+    fakeDeployer.set({ delayMs: 300 });
+    const running = runBuild(deps(), build.id, never());
+    await waitForStatus(build.id, "deploying");
+    flags.add(build.id);
+    expect(await running).toBe("succeeded");
+    expect((await getBuild(testDb.client, build.id)).status).toBe("succeeded");
+    // The flag never reached the deploy, so a deployer that honours its signal finishes too.
+    expect(fakeDeployer.signals.at(-1)?.aborted).toBe(false);
+  });
+});
+
+describe("cancel flag errors", () => {
+  it("does not fail a build when Redis cannot be read at a step boundary", async () => {
+    const { app } = await seedApp(testDb.client);
+    const build = await seedBuild(testDb.client, app.id);
+    const broken = { isSet: () => Promise.reject(new Error("ECONNREFUSED redis:6379")) };
+    expect(await runBuild(deps({ cancelFlags: broken }), build.id, never())).toBe("succeeded");
+  });
+});
+
+describe("failures", () => {
+  it("records the stage and message of a failed step", async () => {
+    const { app } = await seedApp(testDb.client);
+    const build = await seedBuild(testDb.client, app.id);
+    fakeBuilder.set({ failIn: { stage: "building", message: "Image build failed (exit code 1)" } });
+
+    expect(await runBuild(deps(), build.id, never())).toBe("failed");
+    expect(await getBuild(testDb.client, build.id)).toMatchObject({
+      status: "failed",
+      failedStage: "building",
+      errorMessage: "Image build failed (exit code 1)",
+    });
+  });
+
+  it("fails with 'timeout' when clone, build and push take too long", async () => {
+    const { app } = await seedApp(testDb.client);
+    const build = await seedBuild(testDb.client, app.id);
+    fakeBuilder.set({ hangIn: "building" });
+
+    const outcome = await runBuild(
+      deps({ timing: { heartbeatMs: 50, cancelPollMs: 20, buildTimeoutMs: 300 } }),
+      build.id,
+      never(),
+    );
+
+    expect(outcome).toBe("failed");
+    expect(await getBuild(testDb.client, build.id)).toMatchObject({
+      status: "failed",
+      failedStage: "building",
+      errorMessage: timeoutMessage(0.3),
+    });
+  });
+
+  it("keeps the previous deployment active when the deploy fails", async () => {
+    const { app } = await seedApp(testDb.client);
+    const first = await seedBuild(testDb.client, app.id, { commitSha: "1".repeat(40) });
+    await runBuild(deps(), first.id, never());
+
+    const second = await seedBuild(testDb.client, app.id, { commitSha: "2".repeat(40) });
+    fakeDeployer.set({ failWith: "Health check failed: no healthy answer in 60 seconds" });
+    expect(await runBuild(deps(), second.id, never())).toBe("failed");
+
+    expect(await getBuild(testDb.client, second.id)).toMatchObject({
+      status: "failed",
+      failedStage: "deploying",
+    });
+    const rows = await deploymentsOf(testDb.client, app.id);
+    expect(rows.map((row) => [row.buildId, row.status])).toEqual([
+      [first.id, "active"],
+      [second.id, "failed"],
+    ]);
+  });
+
+  it("hides unexpected errors behind a generic message", async () => {
+    const { app } = await seedApp(testDb.client);
+    const build = await seedBuild(testDb.client, app.id);
+    const broken: Builder = {
+      build: () => Promise.reject(new Error("token ghs_secret leaked in a library error")),
+      prune: () => Promise.resolve(),
+    };
+    expect(await runBuild(deps({ builder: broken }), build.id, never())).toBe("failed");
+    expect(await getBuild(testDb.client, build.id)).toMatchObject({
+      failedStage: "cloning",
+      errorMessage: INTERNAL_ERROR_MESSAGE,
+    });
+  });
+
+  it("fails in deploying with a clear message until the Docker deployer exists (1.5)", async () => {
+    const { app } = await seedApp(testDb.client);
+    const build = await seedBuild(testDb.client, app.id);
+    expect(await runBuild(deps({ deployer: createDockerDeployer() }), build.id, never())).toBe(
+      "failed",
+    );
+    const row = await getBuild(testDb.client, build.id);
+    expect(row).toMatchObject({
+      status: "failed",
+      failedStage: "deploying",
+      errorMessage: DOCKER_DEPLOYER_PENDING_MESSAGE,
+    });
+    // The image is pushed and recorded, ready for a deploy later.
+    expect(row.imageRef).toContain("@sha256:");
+    expect(await deploymentsOf(testDb.client, app.id)).toEqual([
+      expect.objectContaining({ status: "failed" }),
+    ]);
+  });
+});
+
+describe("shutdown and lost builds", () => {
+  it("fails a running build with 'worker shutdown' when the shutdown signal fires", async () => {
+    const { app } = await seedApp(testDb.client);
+    const build = await seedBuild(testDb.client, app.id);
+    fakeBuilder.set({ hangIn: "building" });
+    const shutdown = new AbortController();
+    const running = runBuild(deps(), build.id, shutdown.signal);
+    await waitForStatus(build.id, "building");
+
+    shutdown.abort();
+    expect(await running).toBe("failed");
+    expect(await getBuild(testDb.client, build.id)).toMatchObject({
+      status: "failed",
+      failedStage: "building",
+      errorMessage: SHUTDOWN_MESSAGE,
+    });
+  });
+
+  it("stops without touching the row once the reaper has failed the build (scenario 6)", async () => {
+    const { app } = await seedApp(testDb.client);
+    const build = await seedBuild(testDb.client, app.id);
+    fakeBuilder.set({ hangIn: "building" });
+    const running = runBuild(deps({ timing: SLOW_HEARTBEAT }), build.id, never());
+    await waitForStatus(build.id, "building");
+
+    // The worker looked dead to another worker's reaper (e.g. a long GC pause).
+    await testDb.client.db
+      .update(builds)
+      .set({ heartbeatAt: new Date(Date.now() - 120_000) })
+      .where(eq(builds.id, build.id));
+    expect(await reapLostBuilds(testDb.client.db, 60)).toHaveLength(1);
+
+    expect(await running).toBe("lost");
+    expect(await getBuild(testDb.client, build.id)).toMatchObject({
+      status: "failed",
+      failedStage: "building",
+      errorMessage: WORKER_LOST_MESSAGE,
+    });
+  });
+
+  it("fails a deploy still running when the shutdown grace is over", async () => {
+    const { app } = await seedApp(testDb.client);
+    const build = await seedBuild(testDb.client, app.id);
+    fakeDeployer.set({ delayMs: 10_000 });
+    const shutdown = new AbortController();
+    const running = runBuild(deps(), build.id, shutdown.signal);
+    await waitForStatus(build.id, "deploying");
+
+    shutdown.abort();
+    expect(await running).toBe("failed");
+    expect(await getBuild(testDb.client, build.id)).toMatchObject({
+      status: "failed",
+      failedStage: "deploying",
+      errorMessage: SHUTDOWN_MESSAGE,
+    });
+    expect(await deploymentsOf(testDb.client, app.id)).toEqual([
+      expect.objectContaining({ status: "failed", errorMessage: SHUTDOWN_MESSAGE }),
+    ]);
+  });
+
+  it("stops the deployer once the reaper has taken the build", async () => {
+    const { app } = await seedApp(testDb.client);
+    const build = await seedBuild(testDb.client, app.id);
+    fakeDeployer.set({ delayMs: 10_000 });
+    const running = runBuild(deps({ timing: SLOW_HEARTBEAT }), build.id, never());
+    await waitForStatus(build.id, "deploying");
+
+    await testDb.client.db
+      .update(builds)
+      .set({ heartbeatAt: new Date(Date.now() - 120_000) })
+      .where(eq(builds.id, build.id));
+    expect(await reapLostBuilds(testDb.client.db, 60)).toHaveLength(1);
+
+    expect(await running).toBe("lost");
+    expect(fakeDeployer.signals.at(-1)?.aborted).toBe(true);
+    expect(await getBuild(testDb.client, build.id)).toMatchObject({
+      status: "failed",
+      failedStage: "deploying",
+      errorMessage: WORKER_LOST_MESSAGE,
+    });
+  });
+});

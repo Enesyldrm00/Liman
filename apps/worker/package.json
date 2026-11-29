@@ -11,10 +11,18 @@
     "dev": "tsx watch --conditions=liman-source src/index.ts"
   },
   "devDependencies": {
+    "@testcontainers/postgresql": "12.2.2",
+    "@testcontainers/redis": "12.2.2",
+    "testcontainers": "12.2.2",
     "tsx": "4.23.15"
   },
   "dependencies": {
+    "@liman/db": "workspace:*",
+    "@liman/github": "workspace:*",
     "@liman/shared": "workspace:*",
+    "bullmq": "6.7.10",
+    "drizzle-orm": "0.45.4",
+    "ioredis": "6.1.0",
     "pino": "10.4.0",
     "zod": "4.6.7"
   }

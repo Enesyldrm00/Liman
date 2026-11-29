@@ -30,7 +30,7 @@ import {
 import { createSessionStore } from "../auth/sessions.js";
 import { hashToken, pkceChallenge } from "../auth/tokens.js";
 import type { Config } from "../config/index.js";
-import type { GitHubApp } from "../github/app.js";
+import type { GitHubApp } from "@liman/github";
 import { syncInstallations } from "../github/installations.js";
 import { createLogger } from "../logger.js";
 import { apiRoutes } from "./index.js";

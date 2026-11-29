@@ -7,5 +7,8 @@ export default defineConfig({
   test: {
     name: "@liman/worker",
     include: ["src/**/*.test.ts"],
+    // Integration tests start Postgres and Redis containers; pulling images can take a while.
+    hookTimeout: 120_000,
+    testTimeout: 30_000,
   },
 });
