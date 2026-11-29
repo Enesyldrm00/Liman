@@ -318,6 +318,9 @@ importers:
 
   apps/worker:
     dependencies:
+      '@liman/github':
+        specifier: workspace:*
+        version: link:../../packages/github
       '@liman/shared':
         specifier: workspace:*
         version: link:../../packages/shared
