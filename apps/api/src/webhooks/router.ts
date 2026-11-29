@@ -14,7 +14,7 @@ import {
 } from "./events.js";
 import { handleInstallationEvent } from "./installations.js";
 import { handlePush } from "./push.js";
-import { verifySignature } from "./signature.js";
+import { looksLikeSignature, verifySignature } from "./signature.js";
 
 export interface WebhookRouteDeps {
   config: Config;
@@ -38,8 +38,31 @@ export function webhookRouter(deps: WebhookRouteDeps): Router {
 
   router.post(
     "/webhooks/github",
+    // Before the body is read: anyone can reach this endpoint, so a request that cannot be
+    // a GitHub delivery is refused without buffering it (security audit, 1.2).
+    (req: Request, res: Response, next: () => void) => {
+      const encoding = req.get("content-encoding");
+      if (encoding !== undefined && encoding.toLowerCase() !== "identity") {
+        // GitHub never compresses deliveries; a gzip body could inflate 1000-fold.
+        sendError(res, 415, "validation_failed", "Compressed deliveries are not accepted");
+        return;
+      }
+      if (!looksLikeSignature(req.get("x-hub-signature-256"))) {
+        req.log.warn("webhook signature rejected");
+        sendError(res, 401, "unauthenticated", "Invalid signature");
+        return;
+      }
+      if (
+        !eventNameSchema.safeParse(req.get("x-github-event")).success ||
+        !deliveryIdSchema.safeParse(req.get("x-github-delivery")).success
+      ) {
+        sendError(res, 400, "validation_failed", "Missing or invalid GitHub delivery headers");
+        return;
+      }
+      next();
+    },
     // Raw bytes for any content type: the signature covers exactly what GitHub sent.
-    express.raw({ type: () => true, limit: WEBHOOK_BODY_LIMIT }),
+    express.raw({ type: () => true, limit: WEBHOOK_BODY_LIMIT, inflate: false }),
     async (req: Request, res: Response) => {
       const body: unknown = req.body;
       const raw = Buffer.isBuffer(body) ? body : Buffer.alloc(0);
@@ -52,6 +75,7 @@ export function webhookRouter(deps: WebhookRouteDeps): Router {
       const event = eventNameSchema.safeParse(req.get("x-github-event"));
       const delivery = deliveryIdSchema.safeParse(req.get("x-github-delivery"));
       if (!event.success || !delivery.success) {
+        // Checked before the body was read; kept so the types narrow here.
         sendError(res, 400, "validation_failed", "Missing or invalid GitHub delivery headers");
         return;
       }
@@ -101,7 +125,8 @@ export function webhookRouter(deps: WebhookRouteDeps): Router {
             "push queued builds",
           );
           res.status(200).json({
-            status: "queued",
+            // Every matching app already built this commit (replay guard): say so plainly.
+            status: result.buildIds.length > 0 ? "queued" : "already_built",
             builds: result.buildIds.length,
             alreadyBuilt: result.alreadyBuilt,
           });
@@ -113,6 +138,11 @@ export function webhookRouter(deps: WebhookRouteDeps): Router {
           if (!installation.success) {
             log.warn("installation payload not understood");
             sendError(res, 400, "validation_failed", "Unexpected installation payload");
+            return;
+          }
+          if (installation.data.installation.app_id !== config.github.appId) {
+            log.warn("installation event for another app");
+            res.status(202).json({ status: "ignored" });
             return;
           }
           const result = await handleInstallationEvent(db, deliveryId, installation.data);
@@ -144,7 +174,12 @@ export function webhookRouter(deps: WebhookRouteDeps): Router {
         for (const id of cancelFlags) {
           multi.set(buildCancelKey(id), "1", "EX", BUILD_CANCEL_TTL_SECONDS);
         }
-        await multi.exec();
+        // ioredis reports per-command failures (READONLY, OOM) in the result, not by throwing.
+        const replies = (await multi.exec()) ?? [];
+        const failed = replies.filter(([err]) => err !== null).length;
+        if (failed > 0) {
+          log.error({ failed }, "could not set some build cancel flags");
+        }
       } catch (error) {
         log.error({ err: safeError(error) }, "could not set build cancel flags");
       }

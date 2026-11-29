@@ -9,6 +9,15 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 /** `sha256=` and 64 lower-case hex digits; anything else is rejected before comparing. */
 const SIGNATURE_PATTERN = /^sha256=([0-9a-f]{64})$/;
 
+/**
+ * True when `header` has the shape of a signature. Cheap, and checked before the body is
+ * read, so a request that cannot be valid is turned away without buffering up to 25 MB.
+ * It proves nothing by itself; {@link verifySignature} does.
+ */
+export function looksLikeSignature(header: string | undefined): boolean {
+  return header !== undefined && SIGNATURE_PATTERN.test(header);
+}
+
 /** HMAC-SHA256 of `body`, as GitHub would put it in `X-Hub-Signature-256`. */
 export function signBody(secret: string, body: Buffer): string {
   return `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;

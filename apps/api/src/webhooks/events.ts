@@ -8,7 +8,10 @@ const githubId = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 export const pushEventSchema = z.object({
   /** `refs/heads/<branch>` for a branch, `refs/tags/<tag>` for a tag. */
   ref: z.string().max(1000),
-  /** Head commit after the push; all zeros when the branch was deleted. */
+  /**
+   * Head commit after the push; all zeros when the branch was deleted. SHA-1 only: a
+   * repository using SHA-256 object names (64 hex) would be rejected with 400 here.
+   */
   after: z.string().regex(/^[0-9a-f]{40}$/),
   /** True when the push deleted the ref. */
   deleted: z.boolean(),
@@ -24,12 +27,20 @@ export const pushEventSchema = z.object({
 });
 export type PushEvent = z.infer<typeof pushEventSchema>;
 
+/**
+ * `X-GitHub-Event` is not covered by the signature, so a signed payload of another event
+ * could be re-sent labelled `installation`. The full installation object (with `app_id`
+ * and `account`) only appears in installation events; other events carry `{ id }`.
+ */
 export const installationEventSchema = z.object({
   action: z.string(),
   installation: z.object({
     id: githubId,
+    app_id: githubId,
+    account: z.object({ id: githubId }),
     suspended_at: z.string().nullable().optional(),
   }),
+  sender: z.object({ id: githubId }),
 });
 export type InstallationEvent = z.infer<typeof installationEventSchema>;
 
