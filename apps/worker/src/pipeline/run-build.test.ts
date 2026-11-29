@@ -65,6 +65,12 @@ function deps(overrides: Partial<PipelineDeps> = {}): PipelineDeps {
 
 const never = () => new AbortController().signal;
 
+/**
+ * Reaper tests age the heartbeat by hand; a fast heartbeat would write it back before the
+ * reaper looks. Losing the build is then noticed at the next beat, within half a second.
+ */
+const SLOW_HEARTBEAT = { heartbeatMs: 500, cancelPollMs: 20, buildTimeoutMs: 30_000 };
+
 /** Waits until the build reaches `status` (polling the row). */
 async function waitForStatus(id: string, status: string, timeoutMs = 5_000) {
   const until = Date.now() + timeoutMs;
@@ -214,7 +220,7 @@ describe("cancellation (scenario 2)", () => {
     expect(await getBuild(testDb.client, build.id)).toMatchObject({ status: "cancelled" });
   });
 
-  it("does not cancel a build in deploying (scenario 3)", async () => {
+  it("does not cancel a build in deploying (section 8: deploying is not cancellable)", async () => {
     const { app } = await seedApp(testDb.client);
     const build = await seedBuild(testDb.client, app.id);
     fakeDeployer.set({ delayMs: 300 });
@@ -223,6 +229,17 @@ describe("cancellation (scenario 2)", () => {
     flags.add(build.id);
     expect(await running).toBe("succeeded");
     expect((await getBuild(testDb.client, build.id)).status).toBe("succeeded");
+    // The flag never reached the deploy, so a deployer that honours its signal finishes too.
+    expect(fakeDeployer.signals.at(-1)?.aborted).toBe(false);
+  });
+});
+
+describe("cancel flag errors", () => {
+  it("does not fail a build when Redis cannot be read at a step boundary", async () => {
+    const { app } = await seedApp(testDb.client);
+    const build = await seedBuild(testDb.client, app.id);
+    const broken = { isSet: () => Promise.reject(new Error("ECONNREFUSED redis:6379")) };
+    expect(await runBuild(deps({ cancelFlags: broken }), build.id, never())).toBe("succeeded");
   });
 });
 
@@ -335,7 +352,7 @@ describe("shutdown and lost builds", () => {
     const { app } = await seedApp(testDb.client);
     const build = await seedBuild(testDb.client, app.id);
     fakeBuilder.set({ hangIn: "building" });
-    const running = runBuild(deps(), build.id, never());
+    const running = runBuild(deps({ timing: SLOW_HEARTBEAT }), build.id, never());
     await waitForStatus(build.id, "building");
 
     // The worker looked dead to another worker's reaper (e.g. a long GC pause).
@@ -349,6 +366,48 @@ describe("shutdown and lost builds", () => {
     expect(await getBuild(testDb.client, build.id)).toMatchObject({
       status: "failed",
       failedStage: "building",
+      errorMessage: WORKER_LOST_MESSAGE,
+    });
+  });
+
+  it("fails a deploy still running when the shutdown grace is over", async () => {
+    const { app } = await seedApp(testDb.client);
+    const build = await seedBuild(testDb.client, app.id);
+    fakeDeployer.set({ delayMs: 10_000 });
+    const shutdown = new AbortController();
+    const running = runBuild(deps(), build.id, shutdown.signal);
+    await waitForStatus(build.id, "deploying");
+
+    shutdown.abort();
+    expect(await running).toBe("failed");
+    expect(await getBuild(testDb.client, build.id)).toMatchObject({
+      status: "failed",
+      failedStage: "deploying",
+      errorMessage: SHUTDOWN_MESSAGE,
+    });
+    expect(await deploymentsOf(testDb.client, app.id)).toEqual([
+      expect.objectContaining({ status: "failed", errorMessage: SHUTDOWN_MESSAGE }),
+    ]);
+  });
+
+  it("stops the deployer once the reaper has taken the build", async () => {
+    const { app } = await seedApp(testDb.client);
+    const build = await seedBuild(testDb.client, app.id);
+    fakeDeployer.set({ delayMs: 10_000 });
+    const running = runBuild(deps({ timing: SLOW_HEARTBEAT }), build.id, never());
+    await waitForStatus(build.id, "deploying");
+
+    await testDb.client.db
+      .update(builds)
+      .set({ heartbeatAt: new Date(Date.now() - 120_000) })
+      .where(eq(builds.id, build.id));
+    expect(await reapLostBuilds(testDb.client.db, 60)).toHaveLength(1);
+
+    expect(await running).toBe("lost");
+    expect(fakeDeployer.signals.at(-1)?.aborted).toBe(true);
+    expect(await getBuild(testDb.client, build.id)).toMatchObject({
+      status: "failed",
+      failedStage: "deploying",
       errorMessage: WORKER_LOST_MESSAGE,
     });
   });

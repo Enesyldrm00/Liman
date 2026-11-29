@@ -108,9 +108,18 @@ export async function runBuild(
 
   let stage: ActiveStage = "cloning";
   let lost = false;
+  // Set once the image is pushed: from then on cancel and timeout no longer apply.
+  let buildPhaseOver = false;
+  // Set when this run has recorded its outcome; late heartbeat answers are ignored then.
+  let finished = false;
   const controller = new AbortController();
   const signal = controller.signal;
+  // Aborted when the heartbeat finds the build already final (reaped). The deployer gets it
+  // too: a deploy must stop when the build is no longer ours, not only on shutdown.
+  const lostController = new AbortController();
   const abort = (reason: "cancelled" | "timeout" | "shutdown") => {
+    // A poll or timer that fires after the last checkpoint must not reach the deploy.
+    if (buildPhaseOver && reason !== "shutdown") return;
     if (!signal.aborted) {
       buildLogger.info({ reason, stage }, "stopping build");
       controller.abort(reason);
@@ -126,8 +135,9 @@ export async function runBuild(
   const beat = setInterval(() => {
     heartbeat(db, buildId)
       .then((alive) => {
-        if (!alive) {
+        if (!alive && !finished) {
           lost = true;
+          lostController.abort();
           abort("shutdown");
         }
       })
@@ -164,11 +174,19 @@ export async function runBuild(
     clearTimeout(timeout);
   };
 
-  /** Between steps: stop if aborted, or if the cancel flag is set. */
+  /**
+   * Between steps: stop if aborted, or if the cancel flag is set. A Redis error here is
+   * only logged, like in the once-a-second poll: Redis is a signal, not the source of
+   * truth (ADR-0005), and a short outage must not fail a healthy build.
+   */
   const checkpoint = async () => {
     throwIfAborted(signal);
-    if (cancellable.has(stage) && (await deps.cancelFlags.isSet(buildId))) {
-      abort("cancelled");
+    if (cancellable.has(stage)) {
+      try {
+        if (await deps.cancelFlags.isSet(buildId)) abort("cancelled");
+      } catch (error) {
+        buildLogger.warn({ errorMessage: (error as Error).message }, "cancel flag check failed");
+      }
     }
     throwIfAborted(signal);
   };
@@ -197,6 +215,7 @@ export async function runBuild(
 
     await checkpoint();
     // From here on the build is not cancelled and not timed out: a deploy runs to its end.
+    buildPhaseOver = true;
     stopBuildTimers();
     const deploymentId = await startDeploy(db, claimed, imageRef);
     if (deploymentId === null) throw new OwnershipLost();
@@ -213,7 +232,7 @@ export async function runBuild(
         port: claimed.app.port,
         healthPath: claimed.app.healthPath,
       },
-      { signal: shutdown, log },
+      { signal: AbortSignal.any([shutdown, lostController.signal]), log },
     );
     if (!(await finishDeploy(db, claimed, deploymentId))) throw new OwnershipLost();
     buildLogger.info("build succeeded");
@@ -221,6 +240,7 @@ export async function runBuild(
   } catch (error) {
     return await settle(error);
   } finally {
+    finished = true;
     clearInterval(beat);
     stopBuildTimers();
     shutdown.removeEventListener("abort", onShutdown);
