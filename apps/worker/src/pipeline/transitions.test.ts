@@ -73,6 +73,26 @@ describe("claimBuild", () => {
     expect(results.filter((result) => result !== null)).toHaveLength(1);
   });
 
+  it("lets exactly one of an API cancel and a worker claim win (scenario 5)", async () => {
+    const { app } = await seedApp(testDb.client);
+    for (let i = 0; i < 10; i += 1) {
+      const build = await seedBuild(testDb.client, app.id);
+      // The API's side of the race: its own conditional `queued → cancelled`.
+      const apiCancel = testDb.client.pool
+        .query("update builds set status = 'cancelled' where id = $1 and status = 'queued'", [
+          build.id,
+        ])
+        .then((result) => result.rowCount === 1);
+      const [cancelled, claimed] = await Promise.all([apiCancel, claimBuild(db(), build.id)]);
+
+      // One winner, and the row agrees with it. The API, on losing, writes the flag.
+      expect(cancelled !== (claimed !== null)).toBe(true);
+      expect((await getBuild(testDb.client, build.id)).status).toBe(
+        cancelled ? "cancelled" : "cloning",
+      );
+    }
+  });
+
   it("reports a suspended installation and an app being deleted", async () => {
     const { app } = await seedApp(testDb.client, { suspended: true, status: "deleting" });
     const build = await seedBuild(testDb.client, app.id);

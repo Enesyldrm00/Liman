@@ -4,15 +4,23 @@
  * needed. Images are built `FROM scratch`, so nothing is pulled from Docker Hub.
  */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { RepoTokens } from "@liman/github";
 import { pino } from "pino";
 import { GenericContainer, Wait, type StartedTestContainer } from "testcontainers";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { StepError } from "../pipeline/errors.js";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { AbortedError, StepError } from "../pipeline/errors.js";
 import type { BuildHooks, BuildSpec } from "./builder.js";
 import { LABEL_APP_ID, LABEL_BUILD_ID, createDockerBuilder } from "./docker.js";
 
@@ -20,6 +28,8 @@ const TOKEN = "ghs_DockerBuilderTestToken0001";
 const APP_ID = "0b1e9f3a-6a51-4f7e-9d43-3f2c7f6f1a01";
 const root = mkdtempSync(join(tmpdir(), "liman-docker-test-"));
 const repoDir = join(root, "enes", "app.git");
+/** Parent of the builder's per-build directories; must be empty after every build. */
+const buildTmp = join(root, "work");
 const git = (...args: string[]) =>
   execFileSync("git", args, { cwd: repoDir, encoding: "utf8" }).trim();
 const docker = (...args: string[]) =>
@@ -49,11 +59,11 @@ const repoTokens: RepoTokens = {
   },
 };
 
-function hooks() {
+function hooks(signal: AbortSignal = new AbortController().signal) {
   const stages: string[] = [];
   const lines: string[] = [];
   const value: BuildHooks = {
-    signal: new AbortController().signal,
+    signal,
     enterStage: (stage) => {
       stages.push(stage);
       return Promise.resolve();
@@ -79,10 +89,16 @@ beforeAll(async () => {
   registryHost = `localhost:${String(registry.getMappedPort(5000))}`;
 
   mkdirSync(repoDir, { recursive: true });
+  mkdirSync(buildTmp);
   execFileSync("git", ["init", "--quiet", "--initial-branch=main", repoDir]);
   git("config", "user.email", "test@liman.test");
   git("config", "user.name", "Liman Test");
   git("config", "uploadpack.allowAnySHA1InWant", "true");
+});
+
+// ROADMAP 1.3: the clone directory is removed whatever happens (success, failure, cancel).
+afterEach(() => {
+  expect(readdirSync(buildTmp)).toEqual([]);
 });
 
 afterAll(async () => {
@@ -97,6 +113,7 @@ function builder() {
     logger: pino({ level: "silent" }),
     gitBaseUrl: pathToFileURL(root).href,
     gitProtocols: ["file"],
+    tmpRoot: buildTmp,
   });
 }
 
@@ -165,6 +182,17 @@ describe("DockerBuilder", () => {
       unlinkSync(join(repoDir, "Dockerfile"));
     },
   );
+
+  it("stops when cancelled and still removes its directory", async () => {
+    const sha = commit({ Dockerfile: "FROM scratch\nCOPY hello.txt /hello.txt\n" }, "cancel me");
+    const controller = new AbortController();
+    controller.abort("cancelled");
+    const error = await builder()
+      .build(spec(sha, "5d6f7a8b-0000-4000-8000-000000000005"), hooks(controller.signal).value)
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(AbortedError);
+    expect((error as AbortedError).reason).toBe("cancelled");
+  });
 
   it("prunes the build cache and old Liman images", async () => {
     await expect(builder().prune(new AbortController().signal)).resolves.toBeUndefined();
