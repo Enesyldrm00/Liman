@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { GITHUB_API, GITHUB_HEADERS, githubFetch, readJson } from "../github/http.js";
+import { GITHUB_API, GITHUB_HEADERS, githubFetch, readJson } from "@liman/github";
 
 // GitHub App user authorization (web flow). The user token never leaves this module: it is
 // handed to `withUser`'s callback only through `UserGitHub`, and revoked on GitHub as soon

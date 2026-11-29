@@ -211,6 +211,9 @@ importers:
       '@liman/db':
         specifier: workspace:*
         version: link:../../packages/db
+      '@liman/github':
+        specifier: workspace:*
+        version: link:../../packages/github
       '@liman/shared':
         specifier: workspace:*
         version: link:../../packages/shared
@@ -353,6 +356,15 @@ importers:
       tsx:
         specifier: 4.23.15
         version: 4.23.15
+
+  packages/github:
+    dependencies:
+      '@liman/shared':
+        specifier: workspace:*
+        version: link:../shared
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
 
   packages/shared:
     dependencies:

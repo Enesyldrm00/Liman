@@ -24,7 +24,7 @@ import { createApp } from "../app.js";
 import type { GitHubAuth } from "../auth/github.js";
 import { createSessionStore } from "../auth/sessions.js";
 import type { Config } from "../config/index.js";
-import { createGitHubApp } from "../github/app.js";
+import { createGitHubApp } from "@liman/github";
 import { createLogger } from "../logger.js";
 import { toCursorPage } from "./github.js";
 import { apiRoutes } from "./index.js";

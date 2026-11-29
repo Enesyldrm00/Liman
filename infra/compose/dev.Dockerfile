@@ -21,6 +21,7 @@ COPY --chown=node:node apps/worker/package.json apps/worker/
 COPY --chown=node:node apps/web/package.json apps/web/
 COPY --chown=node:node packages/shared/package.json packages/shared/
 COPY --chown=node:node packages/db/package.json packages/db/
+COPY --chown=node:node packages/github/package.json packages/github/
 RUN pnpm install --frozen-lockfile
 
 COPY --chown=node:node . .

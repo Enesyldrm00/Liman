@@ -3,7 +3,7 @@ import type { Branch, Repo } from "@liman/shared";
 import { z } from "zod";
 import { createAppJwt } from "./app-jwt.js";
 import { GITHUB_API, GITHUB_HEADERS, githubFetch, hasNextPage, readJson } from "./http.js";
-import { createTokenCache } from "./token-cache.js";
+import { createTokenCache, type ExpiringToken } from "./token-cache.js";
 
 // Calls GitHub as the App: an App JWT mints installation tokens, and installation tokens
 // read repositories (ROADMAP 0.8). Installation tokens live at most an hour; they are kept
@@ -112,6 +112,44 @@ export interface GitHubAppOptions {
   now?: () => Date;
 }
 
+/** What a minted installation token may do; GitHub narrows the installation's grant to this. */
+interface TokenRequest {
+  readonly permissions: Readonly<Record<string, "read">>;
+  readonly repository_ids?: readonly number[];
+}
+
+/** Mints an installation token with an App JWT. The token is returned, never logged. */
+async function mintInstallationToken(
+  options: GitHubAppOptions,
+  installationId: number,
+  request: TokenRequest,
+): Promise<ExpiringToken> {
+  const fetchImpl = options.fetch ?? fetch;
+  const now = options.now ?? (() => new Date());
+  const jwt = createAppJwt(options.appId, options.privateKey, now());
+  const response = await githubFetch(
+    fetchImpl,
+    "installation_token",
+    `${GITHUB_API}/app/installations/${String(installationId)}/access_tokens`,
+    {
+      method: "POST",
+      headers: {
+        ...GITHUB_HEADERS,
+        authorization: `Bearer ${jwt}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(request),
+    },
+    fail,
+  );
+  const body = parse(
+    accessTokenSchema,
+    await readJson(response, "installation_token", fail),
+    "installation_token",
+  );
+  return { token: body.token, expiresAt: new Date(body.expires_at) };
+}
+
 export function createGitHubApp(options: GitHubAppOptions): GitHubApp {
   const fetchImpl = options.fetch ?? fetch;
   const now = options.now ?? (() => new Date());
@@ -119,32 +157,10 @@ export function createGitHubApp(options: GitHubAppOptions): GitHubApp {
   const tokens = createTokenCache({
     refreshBeforeMs: TOKEN_REFRESH_BEFORE_MS,
     now,
-    mint: async (installationId) => {
-      const jwt = createAppJwt(options.appId, options.privateKey, now());
-      const response = await githubFetch(
-        fetchImpl,
-        "installation_token",
-        `${GITHUB_API}/app/installations/${String(installationId)}/access_tokens`,
-        {
-          method: "POST",
-          headers: {
-            ...GITHUB_HEADERS,
-            authorization: `Bearer ${jwt}`,
-            "content-type": "application/json",
-          },
-          // The API only lists repositories and branches, so its tokens cannot read code
-          // and a leaked one is worth less. The worker asks for contents in phase 1.
-          body: JSON.stringify({ permissions: { metadata: "read" } }),
-        },
-        fail,
-      );
-      const body = parse(
-        accessTokenSchema,
-        await readJson(response, "installation_token", fail),
-        "installation_token",
-      );
-      return { token: body.token, expiresAt: new Date(body.expires_at) };
-    },
+    // The API only lists repositories and branches, so its tokens cannot read code and a
+    // leaked one is worth less. The worker mints its own, narrower tokens (`RepoTokens`).
+    mint: (installationId) =>
+      mintInstallationToken(options, installationId, { permissions: { metadata: "read" } }),
   });
 
   /**
@@ -222,6 +238,45 @@ export function createGitHubApp(options: GitHubAppOptions): GitHubApp {
       }
       const body = parse(branchResponseSchema, await readJson(response, "branch", fail), "branch");
       return { name: body.name, commitSha: body.commit.sha };
+    },
+  };
+}
+
+/**
+ * Short-lived tokens the worker uses to clone one repository (ROADMAP 1.3). Each build
+ * mints its own token, limited to that repository and to `contents: read`, and revokes it
+ * as soon as the clone is done. They are not cached: a token outlives the clone by at most
+ * the time it takes to revoke it.
+ */
+export interface RepoTokens {
+  /** A token that can read the contents of `repoId` only. */
+  mint(installationId: number, repoId: number): Promise<ExpiringToken>;
+  /** Revokes `token` on GitHub. Failures are thrown; the token still expires within an hour. */
+  revoke(token: string): Promise<void>;
+}
+
+export function createRepoTokens(options: GitHubAppOptions): RepoTokens {
+  const fetchImpl = options.fetch ?? fetch;
+  return {
+    mint: (installationId, repoId) =>
+      mintInstallationToken(options, installationId, {
+        repository_ids: [repoId],
+        permissions: { contents: "read" },
+      }),
+
+    async revoke(token) {
+      const response = await githubFetch(
+        fetchImpl,
+        "revoke_token",
+        `${GITHUB_API}/installation/token`,
+        { method: "DELETE", headers: { ...GITHUB_HEADERS, authorization: `Bearer ${token}` } },
+        fail,
+      );
+      await response.body?.cancel().catch(() => undefined);
+      // 401: already revoked or expired, which is what was asked for.
+      if (response.status !== 204 && response.status !== 401) {
+        throw fail(`revoke_token_http_${String(response.status)}`, response.status);
+      }
     },
   };
 }

@@ -10,7 +10,7 @@ import { and, asc, eq, gt, isNull } from "drizzle-orm";
 import express, { Router, type Request, type Response } from "express";
 import { z } from "zod";
 import type { Config } from "../config/index.js";
-import type { GitHubApp } from "../github/app.js";
+import type { GitHubApp } from "@liman/github";
 import { requireAuth } from "../middleware/session.js";
 import type { PipelineQueue } from "../queue.js";
 import {

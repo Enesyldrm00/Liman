@@ -129,6 +129,7 @@ services:
         - { action: sync, path: ../../apps/api/src, target: /repo/apps/api/src }
         - { action: sync, path: ../../packages/shared/src, target: /repo/packages/shared/src }
         - { action: sync, path: ../../packages/db/src, target: /repo/packages/db/src }
+        - { action: sync, path: ../../packages/github/src, target: /repo/packages/github/src }
         - { action: rebuild, path: ../../pnpm-lock.yaml }
 
   worker:
@@ -167,6 +168,7 @@ services:
         - { action: sync, path: ../../apps/worker/src, target: /repo/apps/worker/src }
         - { action: sync, path: ../../packages/shared/src, target: /repo/packages/shared/src }
         - { action: sync, path: ../../packages/db/src, target: /repo/packages/db/src }
+        - { action: sync, path: ../../packages/github/src, target: /repo/packages/github/src }
         - { action: rebuild, path: ../../pnpm-lock.yaml }
 
   # Relays GitHub webhooks from the smee.io channel to the api (development only; GitHub

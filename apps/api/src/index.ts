@@ -4,7 +4,7 @@ import { createApp } from "./app.js";
 import { createGitHubAuth } from "./auth/github.js";
 import { createSessionStore } from "./auth/sessions.js";
 import { loadConfig, type Config } from "./config/index.js";
-import { createGitHubApp } from "./github/app.js";
+import { createGitHubApp } from "@liman/github";
 import { createLogger } from "./logger.js";
 import { createPipelineQueue } from "./queue.js";
 import { createRedis } from "./redis.js";

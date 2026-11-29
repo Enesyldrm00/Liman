@@ -3,7 +3,7 @@ import type { ApiError, ErrorCode } from "@liman/shared";
 import { eq } from "drizzle-orm";
 import type { Request, Response } from "express";
 import type { z } from "zod";
-import { GitHubApiError } from "../github/app.js";
+import { GitHubApiError } from "@liman/github";
 
 // Small pieces the route modules share. Every helper that "answers" writes the response
 // itself and returns null, so a handler can stop with `if (!x) return;`.

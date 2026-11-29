@@ -34,7 +34,7 @@ import { createApp } from "../app.js";
 import type { GitHubAuth } from "../auth/github.js";
 import { createSessionStore } from "../auth/sessions.js";
 import type { Config } from "../config/index.js";
-import type { GitHubApp } from "../github/app.js";
+import type { GitHubApp } from "@liman/github";
 import { createLogger } from "../logger.js";
 import { PIPELINE_JOB_OPTIONS, pipelineQueueFrom, type PipelineQueue } from "../queue.js";
 import { apiRoutes } from "../routes/index.js";

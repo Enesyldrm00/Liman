@@ -10,7 +10,7 @@ import { asc, eq } from "drizzle-orm";
 import { Router } from "express";
 import { z } from "zod";
 import type { Config } from "../config/index.js";
-import type { GitHubApp, GitHubPage } from "../github/app.js";
+import type { GitHubApp, GitHubPage } from "@liman/github";
 import { requireAuth } from "../middleware/session.js";
 import {
   callGitHub,
