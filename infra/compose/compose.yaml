@@ -1,6 +1,10 @@
 # Local development stack (ROADMAP 0.3).
-# Start:  pnpm stack:up      (or: docker compose -f infra/compose/compose.yaml watch)
-# Credentials below are for local development only.
+# Start:  pnpm stack:up      (or: docker compose -f infra/compose/compose.yaml --env-file .env watch)
+# Postgres and Redis passwords come from the repository's .env (POSTGRES_PASSWORD,
+# REDIS_PASSWORD) and are not published on host ports by default: code in a user's
+# Dockerfile runs on the same Docker host and could reach them through
+# host.docker.internal (ADR-0006). `pnpm stack:up:host-ports` publishes them on the host's
+# loopback for psql, redis-cli or an API run outside Docker.
 
 name: liman
 
@@ -13,8 +17,8 @@ x-dev-app: &dev-app
   environment: &dev-env
     NODE_ENV: development
     LOG_LEVEL: debug
-    DATABASE_URL: postgres://liman:liman@postgres:5432/liman
-    REDIS_URL: redis://redis:6379
+    DATABASE_URL: postgres://liman:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/liman
+    REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}@redis:6379
   networks: [liman-internal]
 
 services:
@@ -23,14 +27,12 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: liman
-      POSTGRES_PASSWORD: liman
+      # Only applied when the data volume is created; README.md says how to change it.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: liman
     volumes:
       # Postgres 18 images keep data under /var/lib/postgresql/<major>/docker.
       - pgdata:/var/lib/postgresql
-    ports:
-      # Host port 5433: 5432 is often taken by a locally installed Postgres.
-      - "127.0.0.1:5433:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U liman -d liman"]
       interval: 5s
@@ -41,11 +43,17 @@ services:
   redis:
     image: redis:8.10.3-alpine
     restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes"]
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --requirepass
+      - ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
+    environment:
+      # redis-cli reads the password from here, so it is not on the command line.
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
     volumes:
       - redisdata:/data
-    ports:
-      - "127.0.0.1:6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s

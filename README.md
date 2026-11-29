@@ -54,13 +54,16 @@ pnpm stack:watch   # same, plus live sync of source changes
 pnpm stack:down
 ```
 
-| URL                                | What                           |
-| ---------------------------------- | ------------------------------ |
-| http://liman.localhost             | Panel                          |
-| http://liman.localhost/api         | API                            |
-| http://127.0.0.1:8080              | Traefik dashboard (local only) |
-| `localhost:5433`                   | Postgres (`liman` / `liman`)   |
-| `localhost:6379`, `localhost:5000` | Redis, registry                |
+| URL                        | What                                                                                        |
+| -------------------------- | ------------------------------------------------------------------------------------------- |
+| http://liman.localhost     | Panel                                                                                       |
+| http://liman.localhost/api | API                                                                                         |
+| http://127.0.0.1:8080      | Traefik dashboard (local only)                                                              |
+| `localhost:5433`           | Postgres, user `liman`, password `POSTGRES_PASSWORD` (only with `pnpm stack:up:host-ports`) |
+| `localhost:6379`           | Redis, password `REDIS_PASSWORD` (only with `pnpm stack:up:host-ports`)                     |
+| `localhost:5000`           | Registry                                                                                    |
+
+The stack needs `POSTGRES_PASSWORD` and `REDIS_PASSWORD` in `.env` (`openssl rand -hex 24`). Postgres only applies its password when the data volume is created; to change it on an existing volume, run `ALTER USER liman PASSWORD '<new>';` in `docker compose -f infra/compose/compose.yaml --env-file .env exec postgres psql -U liman` before updating `.env`, or remove the volume with `docker compose … down -v`.
 
 ## GitHub App
 

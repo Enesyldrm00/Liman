@@ -1,0 +1,12 @@
+# Publishes Postgres and Redis on the host's loopback, for psql, redis-cli, tests against
+# the stack or an API/worker run outside Docker. Not part of the default stack: a build's
+# RUN steps can reach host ports through host.docker.internal on Docker Desktop (ADR-0006).
+# Start: pnpm stack:up:host-ports
+services:
+  postgres:
+    ports:
+      # Host port 5433: 5432 is often taken by a locally installed Postgres.
+      - "127.0.0.1:5433:5432"
+  redis:
+    ports:
+      - "127.0.0.1:6379:6379"
