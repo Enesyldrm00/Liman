@@ -220,7 +220,6 @@ async function addBuild(appId: string, status: BuildStatus) {
       trigger: "push",
       commitSha: nextSha(),
       status,
-      // The DB requires a heartbeat-free row to be valid; active builds just need a status.
     })
     .returning();
   if (!row) throw new Error("no build");
@@ -286,6 +285,36 @@ describe("signature", () => {
   it("needs no Origin header and no session", async () => {
     const res = await deliver(makeApp(), "ping", { zen: "Design for failure." }).expect(200);
     expect(res.body).toEqual({ status: "pong" });
+  });
+
+  it("refuses a compressed body without reading it", async () => {
+    await request(makeApp())
+      .post(PATH)
+      .set("Content-Type", "application/json")
+      .set("Content-Encoding", "gzip")
+      .set("X-GitHub-Event", "push")
+      .set("X-GitHub-Delivery", randomUUID())
+      .set("X-Hub-Signature-256", signBody(SECRET, Buffer.from("{}")))
+      .send("not really gzip")
+      .expect(415);
+  });
+
+  it("answers 401 to a malformed signature before reading a large body", async () => {
+    const big = Buffer.alloc(26 * 1024 * 1024, 0x20).toString("utf8");
+    // The server answers and closes before the upload is done, so the client sees either
+    // the 401 or a reset connection. Never a 413: that would mean the body was buffered.
+    const outcome = await request(makeApp())
+      .post(PATH)
+      .set("Content-Type", "application/json")
+      .set("X-GitHub-Event", "push")
+      .set("X-GitHub-Delivery", randomUUID())
+      .set("X-Hub-Signature-256", "sha256=nope")
+      .send(big)
+      .then(
+        (res) => res.status,
+        (error: unknown) => (error as { code?: string }).code,
+      );
+    expect([401, "ECONNRESET", "EPIPE"]).toContain(outcome);
   });
 
   it("answers 413 for a body over GitHub's 25 MB", async () => {
@@ -421,6 +450,27 @@ describe("push", () => {
     expect(await count.builds()).toBe(1);
   });
 
+  it("keeps exactly one queued build when pushes for different commits arrive at once (scenario 1)", async () => {
+    const { installation, user, app } = await setup();
+    const target = await addApp(user.id, installation.id);
+    const results = await Promise.all(
+      Array.from({ length: 6 }, () => deliver(app, "push", pushPayload())),
+    );
+    expect(results.every((r) => r.status === 200)).toBe(true);
+    const rows = await buildsOf(target.id);
+    expect(rows).toHaveLength(6);
+    expect(rows.filter((r) => r.status === "queued")).toHaveLength(1);
+    expect(rows.filter((r) => r.status === "cancelled")).toHaveLength(5);
+  });
+
+  it("builds a commit once when it arrives at once under several delivery IDs", async () => {
+    const { installation, user, app } = await setup();
+    await addApp(user.id, installation.id);
+    const payload = pushPayload();
+    await Promise.all(Array.from({ length: 6 }, () => deliver(app, "push", payload)));
+    expect(await count.builds()).toBe(1);
+  });
+
   it("builds once when two copies of a delivery arrive at the same time", async () => {
     const { installation, user, app } = await setup();
     await addApp(user.id, installation.id);
@@ -440,7 +490,7 @@ describe("push", () => {
     const payload = pushPayload();
     await deliver(app, "push", payload).expect(200);
     const replay = await deliver(app, "push", payload).expect(200);
-    expect(replay.body).toEqual({ status: "queued", builds: 0, alreadyBuilt: 1 });
+    expect(replay.body).toEqual({ status: "already_built", builds: 0, alreadyBuilt: 1 });
     expect(await count.builds()).toBe(1);
   });
 
@@ -532,7 +582,8 @@ describe("push", () => {
 describe("installation events", () => {
   const event = (action: string, extra: Record<string, unknown> = {}) => ({
     action,
-    installation: { id: GITHUB_INSTALLATION, ...extra },
+    installation: { id: GITHUB_INSTALLATION, app_id: 1, account: { id: 1001 }, ...extra },
+    sender: { id: 1001 },
   });
   const installationRow = () =>
     dbClient.db
@@ -579,9 +630,24 @@ describe("installation events", () => {
     await setup();
     await deliver(makeApp(), "installation", {
       action: "deleted",
-      installation: { id: 999 },
+      installation: { id: 999, app_id: 1, account: { id: 1001 } },
+      sender: { id: 1001 },
     }).expect(202);
     expect(await dbClient.db.$count(githubInstallations)).toBe(1);
+  });
+
+  it("ignores an installation event for another GitHub App", async () => {
+    const { app } = await setup();
+    await deliver(app, "installation", event("deleted", { app_id: 999 })).expect(202);
+    expect(await installationRow()).toHaveLength(1);
+  });
+
+  it("refuses another event's payload relabelled as installation (the event name is not signed)", async () => {
+    const { app } = await setup();
+    // A push payload carries only { id } under installation; installation events carry more.
+    const relabelled = { action: "deleted", ...pushPayload() };
+    await deliver(app, "installation", relabelled).expect(400);
+    expect(await installationRow()).toHaveLength(1);
   });
 
   it("applies a delivery once", async () => {
