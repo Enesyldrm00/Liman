@@ -41,6 +41,39 @@ Faz özetleri ve mülakat hazırlığı. Alt bölüm notları önce "Taslak notl
   - Kaldırılıp yeniden kurulan App yeni kurulum kimliği alıyor; eski kuruluma bağlı uygulamalar yeniden oluşturulmalı (ADR-0021).
   - `webhook_deliveries` 7 günlük temizliği Faz 3'te; o zamana kadar büyüyor (yalnızca işlenen teslimatlar).
 
+### 1.3 Worker ve durum makinesi
+
+- **Pipeline** (ADR-0004, ADR-0005): claim → clone → build → push → deploy. Her adım tek bir koşullu `UPDATE`; 0 satır dönerse build başkasınındır ve worker ona dokunmuyor. Claim `heartbeat_at`'i aynı ifadede yazıyor. `deploying → succeeded`, yeni deployment `active` ve eskisi `superseded` tek transaction'da.
+  - Heartbeat 10 saniyede bir, iptal bayrağı saniyede bir ve adım aralarında kontrol ediliyor. Zaman aşımı clone, build ve push'u birlikte kapsıyor; push'tan sonra iptal ve zaman aşımı yok sayılıyor.
+  - Reaper ve reconciler dakikada bir çalışıyor: heartbeat'i 60 saniyeden eski build `failed ("worker lost")` oluyor, 30 saniyeden eski `queued` build'in işi yeniden ekleniyor.
+  - SIGTERM'de yeni iş alınmıyor; 30 saniye sonra çalışan build'ler `failed ("worker shutdown")` oluyor. Compose `stop_grace_period` 40 saniye.
+  - İptal ya da zaman aşımında alt sürecin bütün süreç grubu öldürülüyor.
+- **Clone ve build:**
+  - Her build yalnızca o repo'ya ve `contents: read`'e kısıtlı yeni bir token alıyor; clone'dan sonra token iptal ediliyor. Token git'e `GIT_CONFIG_*` env'iyle `extraHeader` olarak veriliyor; URL'de ve argümanda yok. Yönlendirmeler kapalı.
+  - Repo adı her build'de ID'den sorgulanıyor. Commit SHA ile tek commit çekiliyor (`--depth 1`) ve `.git` siliniyor.
+  - Build kökteki düz (symlink olmayan) `Dockerfile` ile, `--no-cache` ve `liman.app-id` / `liman.build-id` label'larıyla yapılıyor. Digest push çıktısından alınıyor; push'tan sonra lokal imaj siliniyor. Saatte bir build önbelleği ve kullanılmayan Liman imajları temizleniyor.
+  - GitHub App kodu `packages/github`'a taşındı; API ve worker ortak kullanıyor.
+- **Gerçek stack'te denendi:** Liman-Mini-Pass `main` için geçici bir uygulama açıldı ve build'i elle `queued` olarak eklendi. Reconciler işi kuyruğa koydu, worker gerçek token ile commit'i çekti ve kökte `Dockerfile` olmadığı için build `failed (cloning)` oldu. Token iptal edildi ve loglarda token yok. Build ve push, testte gerçek daemon ve bir registry konteyneriyle doğrulandı.
+- **İnceleme ve denetimin yakaladıkları:**
+  - Bir build'in `RUN` adımları `host.docker.internal` üzerinden host'a yayınlanmış Postgres (sabit parola) ve parolasız Redis'e ulaşabiliyordu. Artık ikisi de parolalı ve host'a yayınlanmıyor (`pnpm stack:up:host-ports` ile açılıyor). Yerel `.env`'e `POSTGRES_PASSWORD` / `REDIS_PASSWORD` eklendi.
+  - Worker'a `.env`'in tamamı geçiyordu; artık yalnızca kullandığı değişkenler geçiyor.
+  - Kapanış uzun bir prune'u bekleyip yeni iş almaya devam ediyordu; prune artık ayrı zincirde ve iptal edilebiliyor.
+  - Adım aralarındaki tek bir Redis hatası build'i düşürüyordu.
+  - Maskeleme satır kesildikten sonra yapılıyordu; artık önce maskeleniyor.
+  - Reconciler'da bir build'deki hata bütün turu kesiyordu.
+  - Bu bölümün testlerini yazarken bulunan hata: build bittikten sonra yolda olan bir heartbeat cevabı deploy sinyalini iptal edebiliyordu.
+- **Kırılgan noktalar:**
+  - `DockerDeployer` 1.5'e kadar iskelet: gerçek stack'te build'ler `failed (deploying)` ile bitiyor ve imaj registry'de kalıyor. `cleanup-app` işleri de o zamana kadar düşüyor.
+  - 1.5'te yapılacaklar (ADR-0004):
+    - `startDeploy`'a "uygulama `active`" koşulu; silinen uygulamanın build'i deploy'a ilerleyebiliyor.
+    - Advisory lock; iki eşzamanlı `finishDeploy` çakışabiliyor.
+    - Sinyal gelince deployer eski sürümü ayakta tutmalı.
+  - Build kodu Faz 2'ye kadar registry'ye (5000, push için açık olmak zorunda), Traefik `:80`'e ve bir VPS'te metadata servisine erişebiliyor. Build başına disk sınırı yok. `# syntax=` frontend'i kabul edilen risk (ADR-0006).
+  - `group_add: ["0"]` Docker Desktop içindir; Linux host'ta socket'in grubu verilmeli.
+  - Build logu DB'ye yazılmıyor, yalnızca hata mesajında maskelenmiş son satırlar var. Log 1.4'te.
+  - Windows'ta süreç grubu yok, ağaç `taskkill /T` ile öldürülüyor. Süreç grubu ve symlink testleri yalnızca Linux'ta (CI) koşuyor.
+  - Postgres parolası yalnızca volume ilk oluşturulurken uygulanıyor; değiştirmek için `ALTER USER` gerekiyor (README).
+
 ## Faz 0 — İskelet · `v0.1.0`
 
 Faz 0'ın sonunda Liman'da henüz build ya da deploy yok. Bu fazda bunların duracağı zemin kuruldu: monorepo, ortak paket, yerel compose ortamı, veritabanı şeması, yapılandırma ve loglama, GitHub App, giriş ve oturum, kurulumlar ve repo listesi, panel iskeleti, CI ve dokümantasyon. `pnpm stack:up` ile bütün servisler ayağa kalkıyor. GitHub ile giriş yapınca App kurulup panelde repolar listeleniyor. İzin listesinde olmayan bir hesap giremiyor. Bütün bunlar CI'da 372 testle kontrol ediliyor.
