@@ -19,6 +19,7 @@ import {
   type DbClient,
 } from "@liman/db";
 import {
+  PIPELINE_JOB_OPTIONS,
   PIPELINE_QUEUE,
   buildCancelKey,
   type BuildStatus,
@@ -36,7 +37,7 @@ import { createSessionStore } from "../auth/sessions.js";
 import type { Config } from "../config/index.js";
 import type { GitHubApp } from "@liman/github";
 import { createLogger } from "../logger.js";
-import { PIPELINE_JOB_OPTIONS, pipelineQueueFrom, type PipelineQueue } from "../queue.js";
+import { pipelineQueueFrom, type PipelineQueue } from "../queue.js";
 import { apiRoutes } from "../routes/index.js";
 import { signBody } from "./signature.js";
 

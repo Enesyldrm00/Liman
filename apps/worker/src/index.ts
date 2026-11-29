@@ -1,8 +1,16 @@
-import { EnvValidationError } from "@liman/shared";
+import { createDb } from "@liman/db";
+import { createRepoTokens } from "@liman/github";
+import { EnvValidationError, PIPELINE_JOB_OPTIONS, PIPELINE_QUEUE } from "@liman/shared";
+import { Queue } from "bullmq";
+import { Redis } from "ioredis";
+import { createDockerBuilder } from "./builders/docker.js";
 import { loadConfig, type Config } from "./config/index.js";
+import { createDockerDeployer } from "./deployers/docker.js";
+import { createCancelFlags } from "./jobs/cancel-flags.js";
+import { startMaintenance, type PipelineQueue } from "./jobs/maintenance.js";
+import { startPipelineWorker } from "./jobs/processor.js";
 import { createLogger } from "./logger.js";
-
-// Placeholder worker: stays alive until the BullMQ processor arrives in 1.3.
+import { DEFAULT_TIMING } from "./pipeline/run-build.js";
 
 function readConfig(): Config {
   try {
@@ -20,19 +28,70 @@ function readConfig(): Config {
 const config = readConfig();
 const logger = createLogger(config);
 
-logger.info({ nodeEnv: config.nodeEnv }, "worker started, waiting for jobs (none yet)");
+// Driver errors can carry connection details, so only messages are logged.
+const dbClient = createDb(config.databaseUrl, {
+  onError: (error) => {
+    logger.error({ errorMessage: error.message }, "database idle connection error");
+  },
+});
+const redis = new Redis(config.redisUrl);
+redis.on("error", (error: Error) => {
+  logger.error({ errorMessage: error.message }, "redis connection error");
+});
+// BullMQ workers block on Redis and need `maxRetriesPerRequest: null`.
+const connection = { url: config.redisUrl, maxRetriesPerRequest: null };
+const queue: PipelineQueue = new Queue(PIPELINE_QUEUE, {
+  connection,
+  defaultJobOptions: PIPELINE_JOB_OPTIONS,
+});
 
-const keepAlive = setInterval(() => undefined, 60_000);
+const builder = createDockerBuilder({
+  registryHost: config.registryHost,
+  repoTokens: createRepoTokens(config.github),
+  logger,
+});
 
-function shutdown(signal: string): void {
-  logger.info({ signal }, "shutting down");
-  clearInterval(keepAlive);
-  process.exit(0);
+const worker = startPipelineWorker({
+  connection,
+  concurrency: config.concurrency,
+  logger,
+  pipeline: {
+    db: dbClient.db,
+    cancelFlags: createCancelFlags(redis),
+    builder,
+    deployer: createDockerDeployer(),
+    logger,
+    timing: { ...DEFAULT_TIMING, buildTimeoutMs: config.buildTimeoutSeconds * 1000 },
+  },
+});
+
+const stopMaintenance = startMaintenance({ db: dbClient.db, queue, builder, logger });
+
+logger.info(
+  { nodeEnv: config.nodeEnv, concurrency: config.concurrency, registry: config.registryHost },
+  "worker started",
+);
+
+let shuttingDown = false;
+async function shutdown(signal: string): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  logger.info({ signal }, "shutting down: no new jobs, waiting for running builds");
+  try {
+    await stopMaintenance();
+    await worker.close();
+    await Promise.allSettled([queue.close(), redis.quit(), dbClient.close()]);
+    logger.info("worker stopped");
+    process.exit(0);
+  } catch (error) {
+    logger.error({ errorMessage: (error as Error).message }, "shutdown failed");
+    process.exit(1);
+  }
 }
 
 process.on("SIGTERM", () => {
-  shutdown("SIGTERM");
+  void shutdown("SIGTERM");
 });
 process.on("SIGINT", () => {
-  shutdown("SIGINT");
+  void shutdown("SIGINT");
 });

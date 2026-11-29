@@ -19,6 +19,7 @@ import {
   type DbClient,
 } from "@liman/db";
 import {
+  PIPELINE_JOB_OPTIONS,
   PIPELINE_QUEUE,
   apiErrorSchema,
   appPageSchema,
@@ -41,7 +42,7 @@ import type { Config } from "../config/index.js";
 import { GitHubApiError, type GitHubApp } from "@liman/github";
 import { syncInstallations } from "../github/installations.js";
 import { createLogger } from "../logger.js";
-import { PIPELINE_JOB_OPTIONS, pipelineQueueFrom } from "../queue.js";
+import { pipelineQueueFrom } from "../queue.js";
 import { APP_PAGE_SIZE } from "./apps.js";
 import { apiRoutes } from "./index.js";
 

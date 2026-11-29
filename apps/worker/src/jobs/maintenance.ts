@@ -1,0 +1,112 @@
+import type { Database } from "@liman/db";
+import type { JobName, PipelineJob } from "@liman/shared";
+import type { Queue } from "bullmq";
+import type { Logger } from "pino";
+import type { Builder } from "../builders/builder.js";
+import { reapLostBuilds, staleQueuedBuilds } from "../pipeline/transitions.js";
+
+/** ROADMAP section 9: a running build without a heartbeat for this long has lost its worker. */
+export const REAP_AFTER_SECONDS = 60;
+/** ROADMAP section 9: a build still `queued` after this long may have no job in Redis. */
+export const RECONCILE_AFTER_SECONDS = 30;
+
+export const MAINTENANCE_INTERVAL_MS = 60_000;
+export const PRUNE_INTERVAL_MS = 60 * 60_000;
+
+export type PipelineQueue = Queue<PipelineJob, void, JobName>;
+
+/**
+ * Reconciler (scenario 8): adds the job of every stale `queued` build again. The job ID is
+ * the build ID, so a job that is still waiting or running makes this a no-op. A job that
+ * already ended while its build is still `queued` (the processor failed before it could
+ * claim, e.g. the database was down) is retried, or replaced if it completed.
+ */
+export async function reconcileQueuedBuilds(db: Database, queue: PipelineQueue): Promise<number> {
+  const ids = await staleQueuedBuilds(db, RECONCILE_AFTER_SECONDS);
+  let requeued = 0;
+  for (const buildId of ids) {
+    const job = await queue.getJob(buildId);
+    if (job) {
+      const state = await job.getState();
+      if (state === "failed") {
+        await job.retry();
+        requeued += 1;
+        continue;
+      }
+      if (state !== "completed") {
+        continue; // waiting, delayed, active: the job is on its way
+      }
+      await job.remove();
+    }
+    await queue.add("build", { buildId }, { jobId: buildId });
+    requeued += 1;
+  }
+  return requeued;
+}
+
+/** One maintenance round: the reaper, then the reconciler. Errors are logged, not thrown. */
+export async function runMaintenance(deps: {
+  db: Database;
+  queue: PipelineQueue;
+  logger: Logger;
+}): Promise<void> {
+  try {
+    const reaped = await reapLostBuilds(deps.db, REAP_AFTER_SECONDS);
+    for (const build of reaped) {
+      deps.logger.warn({ buildId: build.id, stage: build.stage }, "build reaped: worker lost");
+    }
+  } catch (error) {
+    deps.logger.error({ errorMessage: (error as Error).message }, "reaper failed");
+  }
+  try {
+    const requeued = await reconcileQueuedBuilds(deps.db, deps.queue);
+    if (requeued > 0) {
+      deps.logger.warn({ requeued }, "re-added jobs for builds left in queued");
+    }
+  } catch (error) {
+    deps.logger.error({ errorMessage: (error as Error).message }, "reconciler failed");
+  }
+}
+
+/**
+ * Runs maintenance at startup and every minute, and prunes the builder's leftovers (Docker
+ * build cache, unused images) at startup and every hour, so they do not fill the disk
+ * (ROADMAP 1.3, section 13). Every worker runs these; the conditional updates make that
+ * safe. Returns a stop function that waits for a round in progress.
+ */
+export function startMaintenance(deps: {
+  db: Database;
+  queue: PipelineQueue;
+  builder: Builder;
+  logger: Logger;
+  intervalMs?: number;
+  pruneIntervalMs?: number;
+}): () => Promise<void> {
+  let running: Promise<void> = Promise.resolve();
+  let stopped = false;
+  const round = () => {
+    if (stopped) return;
+    running = running.then(() => runMaintenance(deps));
+  };
+  const prune = () => {
+    if (stopped) return;
+    running = running.then(async () => {
+      try {
+        await deps.builder.prune();
+        deps.logger.info("pruned build cache and unused images");
+      } catch (error) {
+        deps.logger.error({ errorMessage: (error as Error).message }, "prune failed");
+      }
+    });
+  };
+  round();
+  prune();
+  const maintenanceTimer = setInterval(round, deps.intervalMs ?? MAINTENANCE_INTERVAL_MS);
+  const pruneTimer = setInterval(prune, deps.pruneIntervalMs ?? PRUNE_INTERVAL_MS);
+  return async () => {
+    stopped = true;
+    clearInterval(maintenanceTimer);
+    clearInterval(pruneTimer);
+    await running;
+  };
+}
