@@ -31,8 +31,19 @@ export interface RunResult {
  */
 export function baseEnv(): Record<string, string> {
   const env: Record<string, string> = { PATH: process.env.PATH ?? "/usr/bin:/bin" };
-  // Windows (local test runs) cannot start processes without these.
-  for (const name of ["SystemRoot", "ComSpec", "PATHEXT", "TEMP", "TMP"]) {
+  // Windows (local test runs) cannot start processes, or find docker CLI plugins, without
+  // these. None of them are set in the Linux container.
+  for (const name of [
+    "SystemRoot",
+    "ComSpec",
+    "PATHEXT",
+    "TEMP",
+    "TMP",
+    "ProgramFiles",
+    "ProgramData",
+    "APPDATA",
+    "LOCALAPPDATA",
+  ]) {
     const value = process.env[name];
     if (value !== undefined) env[name] = value;
   }

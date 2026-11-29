@@ -13,6 +13,7 @@
   "devDependencies": {
     "@testcontainers/postgresql": "12.2.2",
     "@testcontainers/redis": "12.2.2",
+    "testcontainers": "12.2.2",
     "tsx": "4.23.15"
   },
   "dependencies": {
