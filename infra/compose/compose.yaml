@@ -143,13 +143,17 @@ services:
   worker:
     <<: *dev-app
     command: ["pnpm", "--filter", "@liman/worker", "dev"]
-    # GitHub App settings and the worker settings come from .env, as for the api.
-    env_file:
-      - path: ../../.env
-        required: false
+    # Only what the worker uses, not the whole .env: the webhook secret and the OAuth client
+    # secret stay with the api (least privilege, 1.3 security audit). Values come from .env
+    # through --env-file; the encryption key joins in 1.5, when the worker decrypts env.
     environment:
       <<: *dev-env
+      GITHUB_APP_ID: ${GITHUB_APP_ID:?set GITHUB_APP_ID in .env}
       GITHUB_APP_PRIVATE_KEY_PATH: /run/secrets/github_app_key
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
+      BUILD_TIMEOUT_SECONDS: ${BUILD_TIMEOUT_SECONDS:-600}
+      BUILDER: ${BUILDER:-docker}
+      DEPLOYER: ${DEPLOYER:-docker}
       # The host's Docker daemon pushes the images, and it reaches the registry through the
       # port published on the host's loopback (plain http is allowed for localhost).
       REGISTRY_HOST: localhost:5000
