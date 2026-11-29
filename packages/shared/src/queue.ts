@@ -11,6 +11,9 @@ export const PIPELINE_JOB_OPTIONS = {
   // A failed job is not retried by itself; the user (or a repeated DELETE) triggers it.
   attempts: 1,
   removeOnComplete: 1000,
+  // Failed jobs are kept for inspection, but not forever. A lost job is harmless: the API's
+  // DELETE and the worker's reconciler add a missing job again (same ID).
+  removeOnFail: 1000,
 } as const;
 
 export const JOB_NAMES = ["build", "deploy", "cleanup-app"] as const;
