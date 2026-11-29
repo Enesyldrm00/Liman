@@ -100,6 +100,8 @@ services:
       GITHUB_APP_PRIVATE_KEY_PATH: /run/secrets/github_app_key
     # Mounted read-only under /run/secrets, never copied into the image.
     secrets: [github_app_key]
+    # liman-webhooks: only the smee forwarder can reach the api there.
+    networks: [liman-internal, liman-webhooks]
     depends_on:
       postgres:
         condition: service_healthy
@@ -161,6 +163,9 @@ services:
         exec pnpm exec smee --url "$$SMEE_URL" --target http://api:3000/api/webhooks/github
     environment:
       SMEE_URL: ${SMEE_URL:-}
+    # Third-party code fed by an outside service: it reaches the api and the internet,
+    # not Postgres or Redis (security audit, 1.2).
+    networks: [liman-webhooks]
     depends_on:
       api:
         condition: service_healthy
@@ -199,6 +204,9 @@ networks:
   # User apps (Phase 1), Traefik and the worker.
   liman-apps:
     name: liman-apps
+  # The smee forwarder and the api (development only).
+  liman-webhooks:
+    name: liman-webhooks
 
 volumes:
   pgdata:
