@@ -22,6 +22,23 @@ Faz özetleri ve mülakat hazırlığı. Alt bölüm notları önce "Taslak notl
   - Aynı başarısız işi eşzamanlı iki DELETE'in `retry` etmesine karşı `queue.ts`'de bir `try/catch` var, ama yarışı güvenilir şekilde üreten bir test yazılamadı (yazılan test düzeltmesiz de geçiyordu, kaldırıldı).
 - İnceleme ve güvenlik denetimi düzeltmeleri: panelin kendi host'u (`LIMAN_PUBLIC_URL`) subdomain olarak alınamıyor; GitHub'ın yeniden adlandırılmış dala yaptığı yönlendirme reddediliyor; env anahtarı en fazla 128 karakter; `url` alanı yalnızca http(s); sihirbaz forma eşlenemeyen alan hatalarını da gösteriyor; env kutuları parola yöneticilerine kapalı ve düz değerler mutation önbelleğinde kalmıyor; PATCH'in koşullu UPDATE'i ve kilit yarışları artık deterministik testlerle (`pg_stat_activity`) doğrulanıyor.
 
+### 1.2 Webhook
+
+- `POST /api/webhooks/github` Origin kontrolünden ve oturumdan önce bağlanıyor; tek kanıt HMAC imzası (ADR-0003). Gövde `express.raw` ile 25 MB'a kadar ham bayt olarak alınıyor. `X-Hub-Signature-256` önce biçim olarak (`sha256=` + 64 küçük hex) kontrol ediliyor, sonra ham gövdenin HMAC'iyle `timingSafeEqual` ile karşılaştırılıyor. İmza doğrulanmadan hiçbir şey ayrıştırılmıyor ya da yazılmıyor; geçersizse 401. Doğrulama GitHub'ın dokümandaki örnek imzasıyla da test ediliyor. `GITHUB_WEBHOOK_SECRET` zorunlu (en az 20 karakter).
+- Push: tag, dal silme ve dal olmayan ref'ler 202 ile yok sayılıyor. Eşleşme `repo_id` + dal + kurulumun GitHub ID'si + `active` uygulama; her eşleşen uygulamaya bir build (senaryo 9). Eşleşme yoksa 202 ve hiçbir kayıt yok. Tek transaction: eşleşen uygulamalar `FOR NO KEY UPDATE OF apps` ile kilitleniyor, delivery `ON CONFLICT DO NOTHING` ile yazılıyor (satır dönmezse "duplicate", senaryo 7), uygulamanın `queued` build'leri koşullu güncellemeyle `cancelled` oluyor (senaryo 1), yeni build ekleniyor. Commit'ten sonra çalışan build'lere (`cloning/building/pushing`) `liman:build:<id>:cancel` bayrağı (TTL 1 saat, senaryo 2) ve `build` işleri (iş kimliği = build id). `deploying` build'e dokunulmuyor (senaryo 3). Redis o anda düşerse build'ler kalıyor; 1.3'teki reconciler kuyruğa ekleyecek (senaryo 8).
+- Park alanından onaylı tekrar koruması: aynı uygulama ve commit için push kaynaklı bir build varsa yenisi açılmıyor (`alreadyBuilt`). Delivery kimliği imzanın kapsamında değil, smee kanalını gören biri imzalı gövdeyi yeni bir kimlikle yeniden gönderebilirdi.
+- Kurulum olayları (ADR-0021): yalnızca var olan satırlar güncelleniyor; `created` satır açmıyor (ADR-0002). `suspend`/`unsuspend` `suspended_at`'i değiştiriyor, `deleted` uygulaması olmayan satırı siliyor; uygulaması olan satır kalıyor ve askıda gibi işaretleniyor, uygulamalar çalışmaya devam ediyor.
+- smee: compose'da `webhooks` profilli `smee` servisi (`pnpm stack:webhooks`), `smee-client` sabit sürümle. Konteynere `.env`'den yalnızca `SMEE_URL` geçiyor.
+- Ölçüm: testte 50 push'ta p95 **19 ms** (hedef 200 ms; uç yalnızca DB ve Redis'e yazıyor, GitHub'a gitmiyor).
+- Uçtan uca (smee üzerinden, GitHub'ın "redeliver" API'siyle): dal silme push'u imzayı geçip 202 `branch_deleted` aldı; Liman-Mini-Pass `main` için geçici bir uygulamayla gerçek bir push teslimatı tek bir `queued` build ve `build` işi açtı; aynı teslimatın tekrarı `duplicate` döndü. Test uygulaması ve build'i sonra silindi.
+- **Kırılgan noktalar:**
+  - smee.io gövdeyi ayrıştırıp yeniden JSON'a çeviriyor; şimdiye kadar baytlar aynı çıktı ve imza tuttu, ama GitHub kaçışlı bir karakter gönderirse (ör. ` `) lokalde 401 görülebilir. Üretimde GitHub doğrudan API'ye gönderiyor.
+  - GitHub'ın "Redeliver"ı aynı delivery kimliğini kullanıyor: tekrar gönderilen teslimat `duplicate` olur. Yeniden denemek için yeni commit gerekir.
+  - Tekrar koruması yüzünden aynı commit'i bilerek yeniden push etmek build başlatmıyor; elle build 1.5'te.
+  - Yok sayılan teslimatlar kaydedilmiyor; aynı kimlikle sonradan eşleşecek bir teslimat gelirse (ör. arada uygulama oluşturulduysa) işlenir. İstenen davranış bu.
+  - Kaldırılıp yeniden kurulan App yeni kurulum kimliği alıyor; eski kuruluma bağlı uygulamalar yeniden oluşturulmalı (ADR-0021).
+  - `webhook_deliveries` 7 günlük temizliği Faz 3'te; o zamana kadar büyüyor (yalnızca işlenen teslimatlar).
+
 ## Faz 0 — İskelet · `v0.1.0`
 
 Faz 0'ın sonunda Liman'da henüz build ya da deploy yok. Bu fazda bunların duracağı zemin kuruldu: monorepo, ortak paket, yerel compose ortamı, veritabanı şeması, yapılandırma ve loglama, GitHub App, giriş ve oturum, kurulumlar ve repo listesi, panel iskeleti, CI ve dokümantasyon. `pnpm stack:up` ile bütün servisler ayağa kalkıyor. GitHub ile giriş yapınca App kurulup panelde repolar listeleniyor. İzin listesinde olmayan bir hesap giremiyor. Bütün bunlar CI'da 372 testle kontrol ediliyor.
