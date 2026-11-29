@@ -14,8 +14,10 @@ export interface RunOptions {
   env: Record<string, string>;
   /** Aborting it kills the whole process tree (ROADMAP section 9). */
   signal: AbortSignal;
-  /** Every output line, already split; masking is the caller's job. */
+  /** Every output line, already split, masked and cut. */
   onLine: (stream: Extract<LogStream, "stdout" | "stderr">, line: string) => void;
+  /** Hides known secrets; applied to whole lines before they are cut (see lines.ts). */
+  mask?: (line: string) => string;
 }
 
 export interface RunResult {
@@ -70,10 +72,10 @@ export function runProcess(command: string, args: readonly string[], options: Ru
 
     const stdout = createLineSplitter((line) => {
       options.onLine("stdout", line);
-    });
+    }, options.mask);
     const stderr = createLineSplitter((line) => {
       options.onLine("stderr", line);
-    });
+    }, options.mask);
     child.stdout.on("data", (chunk: Buffer) => {
       stdout.write(chunk);
     });

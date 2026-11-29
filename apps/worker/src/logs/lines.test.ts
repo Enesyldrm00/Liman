@@ -37,6 +37,35 @@ describe("createLineSplitter", () => {
   });
 });
 
+describe("masking inside the splitter", () => {
+  const token = "ghs_SecretTokenOnTheCutPoint0123";
+  const mask = createMasker([token]);
+
+  it("masks a secret that sits on the 4 KB cut point", () => {
+    const lines: string[] = [];
+    const splitter = createLineSplitter((line) => lines.push(line), mask);
+    // The token starts 10 characters before the cut: cutting first would leave
+    // "ghs_Secret" visible at the end of the line.
+    splitter.write("x".repeat(MAX_LINE_LENGTH - 10) + token + "\n");
+    splitter.flush();
+    expect(lines[0]).not.toContain("ghs_Secret");
+  });
+
+  it("masks a secret that straddles a forced split of an endless line", () => {
+    const lines: string[] = [];
+    const splitter = createLineSplitter((line) => lines.push(line), mask);
+    // Exactly at the forced split (16 KB), half of the token is in each piece.
+    const half = Math.floor(token.length / 2);
+    splitter.write("y".repeat(MAX_LINE_LENGTH * 4 + 1 - half) + token.slice(0, half));
+    splitter.write(token.slice(half) + " tail\n");
+    splitter.flush();
+    const all = lines.join("\n");
+    expect(all).not.toContain(token.slice(half));
+    expect(all).not.toContain(token.slice(0, half));
+    expect(all).toContain("****");
+  });
+});
+
 describe("createMasker", () => {
   it("replaces every occurrence of each secret, longest first", () => {
     const mask = createMasker(["ghs_secret", "ghs_secret_longer", "abc"]);

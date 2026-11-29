@@ -72,8 +72,8 @@ export async function cloneCommit(options: CloneOptions): Promise<void> {
     const result = await runProcess(git, args, {
       env,
       signal: options.signal,
-      onLine: (stream, raw) => {
-        const line = mask(raw);
+      mask,
+      onLine: (stream, line) => {
         tail.push(line);
         options.log(stream, line);
       },

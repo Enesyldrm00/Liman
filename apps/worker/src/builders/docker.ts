@@ -69,8 +69,8 @@ export function createDockerBuilder(options: DockerBuilderOptions): Builder {
     const result = await runProcess(docker, args, {
       env,
       signal: hooks.signal,
-      onLine: (stream, raw) => {
-        const line = mask(raw);
+      mask,
+      onLine: (stream, line) => {
         tail.push(line);
         onLine?.(line);
         hooks.log(stream, line);
