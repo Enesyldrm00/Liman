@@ -993,6 +993,7 @@ ADR'ler Türkçe yazılır ve şu başlıkları içerir: Bağlam, Karar, Elenen 
 | 0018 | 0 | Veritabanı katmanı: ayrı paket, text + CHECK, node-postgres |
 | 0019 | 0 | Panel: yönlendirme, API istemcisi ve test ortamı |
 | 0020 | 0 | CI ve main dal koruması |
+| 0021 | 1 | Webhook: kurulum olayları ve kaldırılan kurulumdaki uygulamalar |
 
 ---
 

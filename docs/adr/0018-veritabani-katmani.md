@@ -23,7 +23,7 @@ Bunlara ek olarak bir paket ilk kez başka bir workspace paketini (`@liman/db` �
 - **Kimlikler:** `gen_random_uuid()` ile veritabanında üretilir.
 - **Silme davranışı:**
   - Uygulamaya bağlı satırlar (env, build, log, deployment) ve oturumlar cascade ile silinir.
-  - `owner_id` ve `installation_ref` RESTRICT'tir. Bir installation kaldırıldığında uygulamalara ne olacağına Faz 1.2'de (webhook senkronu) karar verilecek.
+  - `owner_id` ve `installation_ref` RESTRICT'tir. Bir installation kaldırıldığında uygulamalara ne olacağına Faz 1.2'de (webhook senkronu) karar verilecek. (Karar: ADR-0021.)
   - `deployments` build'e bileşik bir FK ile bağlanır: `(build_id, app_id) → builds(id, app_id)`. Böylece bir deployment yalnızca kendi uygulamasının build'ini kullanabilir; rollback ucundaki bir hata başka uygulamanın imajını deploy edemez. Silme davranışı `NO ACTION`'dır: deploy edilmiş bir build tek başına silinemez. RESTRICT seçilmedi, çünkü RESTRICT anında kontrol edilir ve uygulama silinirken cascade sırasına göre hata verebilir. `NO ACTION` ise ifadenin sonunda kontrol edilir; o ana kadar uygulamanın deployment'ları da silinmiş olur.
 - **Biçim kısıtları (savunma katmanı, Bölüm 7 ve 13):** Kod yanlış bir şey yazsa bile veritabanı reddeder.
   - `sessions.token_hash`: küçük harfli hex SHA-256 (`^[0-9a-f]{64}$`). Ham token yazılamaz.

@@ -16,6 +16,7 @@
     "eslint-plugin-react-hooks": "7.1.1",
     "globals": "17.14.0",
     "prettier": "3.9.10",
+    "smee-client": "5.0.0",
     "typescript": "6.0.3",
     "typescript-eslint": "8.72.2",
     "vitest": "5.1.0"
@@ -30,6 +31,7 @@
     "format:check": "prettier --check .",
     "stack:up": "docker compose -f infra/compose/compose.yaml up -d --build --wait",
     "stack:watch": "docker compose -f infra/compose/compose.yaml watch",
+    "stack:webhooks": "docker compose -f infra/compose/compose.yaml --env-file .env --profile webhooks up -d --build smee",
     "stack:down": "docker compose -f infra/compose/compose.yaml down",
     "stack:logs": "docker compose -f infra/compose/compose.yaml logs -f"
   }
