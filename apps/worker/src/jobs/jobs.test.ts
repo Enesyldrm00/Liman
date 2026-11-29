@@ -295,6 +295,37 @@ describe("reconciler (scenario 8)", () => {
     );
   });
 
+  it("replaces a completed job whose build is still queued", async () => {
+    const { app } = await seedApp(testDb.client);
+    const build = await seedBuild(testDb.client, app.id, { secondsAgo: 45 });
+    await queue.add("build", { buildId: build.id }, { jobId: build.id });
+    const manual = new Worker(PIPELINE_QUEUE, null, { connection: connection() });
+    const token = "test-lock";
+    const taken = await manual.getNextJob(token);
+    await taken.moveToCompleted("skipped", token, false);
+    await manual.close();
+    expect(await (await queue.getJob(build.id))?.getState()).toBe("completed");
+
+    expect(await reconcileQueuedBuilds(testDb.client.db, queue)).toBe(1);
+    expect(await (await queue.getJob(build.id))?.getState()).toBe("waiting");
+  });
+
+  it("keeps going when one build's job cannot be handled", async () => {
+    const { app } = await seedApp(testDb.client);
+    const broken = await seedBuild(testDb.client, app.id, { secondsAgo: 120 });
+    const fine = await seedBuild(testDb.client, app.id, { secondsAgo: 60 });
+    // A queue whose lookup fails for one build only (e.g. a concurrent retry).
+    const flaky = Object.assign(Object.create(queue) as PipelineQueue, {
+      getJob: (id: string) =>
+        id === broken.id
+          ? Promise.reject(new Error("Job is not in the failed state"))
+          : queue.getJob(id),
+    });
+
+    expect(await reconcileQueuedBuilds(testDb.client.db, flaky)).toBe(1);
+    expect(await queue.getJob(fine.id)).toBeDefined();
+  });
+
   it("runs at startup and prunes the builder's leftovers", async () => {
     const { app } = await seedApp(testDb.client);
     const lost = await seedBuild(testDb.client, app.id, { secondsAgo: 45 });

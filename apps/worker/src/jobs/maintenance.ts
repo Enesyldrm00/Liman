@@ -21,27 +21,48 @@ export type PipelineQueue = Queue<PipelineJob, void, JobName>;
  * already ended while its build is still `queued` (the processor failed before it could
  * claim, e.g. the database was down) is retried, or replaced if it completed.
  */
-export async function reconcileQueuedBuilds(db: Database, queue: PipelineQueue): Promise<number> {
+export async function reconcileQueuedBuilds(
+  db: Database,
+  queue: PipelineQueue,
+  logger?: Logger,
+): Promise<number> {
   const ids = await staleQueuedBuilds(db, RECONCILE_AFTER_SECONDS);
   let requeued = 0;
   for (const buildId of ids) {
-    const job = await queue.getJob(buildId);
-    if (job) {
-      const state = await job.getState();
-      if (state === "failed") {
-        await job.retry();
-        requeued += 1;
-        continue;
-      }
-      if (state !== "completed") {
-        continue; // waiting, delayed, active: the job is on its way
-      }
-      await job.remove();
+    // One build at a time: an error here (e.g. another worker retried the same job a moment
+    // earlier) must not leave the rest of the round without jobs.
+    try {
+      if (await requeue(queue, buildId)) requeued += 1;
+    } catch (error) {
+      logger?.warn({ buildId, errorMessage: (error as Error).message }, "could not re-add job");
     }
-    await queue.add("build", { buildId }, { jobId: buildId });
-    requeued += 1;
   }
   return requeued;
+}
+
+/** Makes sure `buildId` has a job that will run. True when a job was (re-)added. */
+async function requeue(queue: PipelineQueue, buildId: string): Promise<boolean> {
+  const job = await queue.getJob(buildId);
+  if (job) {
+    const state = await job.getState();
+    if (state === "failed") {
+      await job.retry();
+      return true;
+    }
+    if (
+      state === "waiting" ||
+      state === "delayed" ||
+      state === "active" ||
+      state === "prioritized" ||
+      state === "waiting-children"
+    ) {
+      return false; // the job is on its way
+    }
+    // completed, or unknown (half-removed): replace it, or the build waits forever.
+    await job.remove();
+  }
+  await queue.add("build", { buildId }, { jobId: buildId });
+  return true;
 }
 
 /** One maintenance round: the reaper, then the reconciler. Errors are logged, not thrown. */
@@ -59,7 +80,7 @@ export async function runMaintenance(deps: {
     deps.logger.error({ errorMessage: (error as Error).message }, "reaper failed");
   }
   try {
-    const requeued = await reconcileQueuedBuilds(deps.db, deps.queue);
+    const requeued = await reconcileQueuedBuilds(deps.db, deps.queue, deps.logger);
     if (requeued > 0) {
       deps.logger.warn({ requeued }, "re-added jobs for builds left in queued");
     }
