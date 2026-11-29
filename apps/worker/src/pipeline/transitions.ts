@@ -1,6 +1,5 @@
 import { apps, builds, deployments, githubInstallations, type Database } from "@liman/db";
-import type { WORKER_CANCELLABLE_BUILD_STATUSES } from "@liman/shared";
-import { type BuildStage } from "@liman/shared";
+import type { BuildStage, WORKER_CANCELLABLE_BUILD_STATUSES } from "@liman/shared";
 import { and, eq, inArray, lt, sql } from "drizzle-orm";
 
 // Build transitions the worker owns (ROADMAP section 8, ADR-0004). Each one is a single
