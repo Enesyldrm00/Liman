@@ -151,6 +151,39 @@ describe("cloneCommit", () => {
     }
   });
 
+  it("does not follow a redirect, so the header cannot travel to another host", async () => {
+    const elsewhere: IncomingHttpHeaders[] = [];
+    const target = createServer((req, res) => {
+      elsewhere.push(req.headers);
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => target.listen(0, "127.0.0.1", resolve));
+    const targetPort = (target.address() as AddressInfo).port;
+    const redirector = createServer((req, res) => {
+      res
+        .writeHead(302, { location: `http://localhost:${String(targetPort)}${req.url ?? "/"}` })
+        .end();
+    });
+    await new Promise<void>((resolve) => redirector.listen(0, "127.0.0.1", resolve));
+    const port = (redirector.address() as AddressInfo).port;
+    try {
+      const error = await cloneCommit({
+        dir: freshDir(),
+        repoUrl: `http://127.0.0.1:${String(port)}/enes/app.git`,
+        token: TOKEN,
+        commitSha: firstSha,
+        signal: new AbortController().signal,
+        log: collect().log,
+        allowProtocols: ["http"],
+      }).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(StepError);
+      expect(elsewhere).toHaveLength(0);
+    } finally {
+      redirector.close();
+      target.close();
+    }
+  });
+
   it("stops git when the signal is aborted", async () => {
     // A remote that never answers keeps `git fetch` waiting.
     const server = createServer(() => undefined);
@@ -190,6 +223,8 @@ describe("gitEnv", () => {
       GIT_TERMINAL_PROMPT: "0",
       GIT_ALLOW_PROTOCOL: "https",
       GIT_CONFIG_KEY_0: "http.https://github.com/.extraHeader",
+      GIT_CONFIG_KEY_1: "http.followRedirects",
+      GIT_CONFIG_VALUE_1: "false",
     });
     expect(env.GIT_CONFIG_VALUE_0).toMatch(/^Authorization: Basic /);
     expect(secrets).toContain(TOKEN);

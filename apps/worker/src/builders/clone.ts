@@ -28,8 +28,11 @@ export interface CloneOptions {
  * behaves), no prompts, only the allowed protocols, and the token as an `extraHeader`
  * given through `GIT_CONFIG_*`. Environment variables do not show up in `ps` the way
  * arguments do, and git never prints them in errors, unlike a token in the remote URL
- * (ROADMAP section 20, pitfall 8). The header is scoped to the remote's origin, so a
- * redirect to another host does not carry it.
+ * (ROADMAP section 20, pitfall 8). The header is scoped to the remote's origin, and
+ * redirects are not followed at all (`http.followRedirects=false`): git's default would
+ * follow them on the first request, and only curl's own rule would keep the header from
+ * going to another host. A renamed repository needs no redirect, its name is looked up
+ * by ID first.
  */
 export function gitEnv(options: Pick<CloneOptions, "repoUrl" | "token" | "allowProtocols">) {
   const url = new URL(options.repoUrl);
@@ -43,9 +46,11 @@ export function gitEnv(options: Pick<CloneOptions, "repoUrl" | "token" | "allowP
       GIT_CONFIG_GLOBAL: "/dev/null",
       GIT_TERMINAL_PROMPT: "0",
       GIT_ALLOW_PROTOCOL: (options.allowProtocols ?? ["https"]).join(":"),
-      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_COUNT: "2",
       GIT_CONFIG_KEY_0: `http.${url.origin}/.extraHeader`,
       GIT_CONFIG_VALUE_0: `Authorization: Basic ${basic}`,
+      GIT_CONFIG_KEY_1: "http.followRedirects",
+      GIT_CONFIG_VALUE_1: "false",
     },
     /** Both forms of the token, for masking. */
     secrets: [options.token, basic],
