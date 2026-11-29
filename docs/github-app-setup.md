@@ -176,7 +176,7 @@ Since 1.2 the API accepts deliveries at `POST /api/webhooks/github`. GitHub cann
 
    The log says `Forwarding https://smee.io/… to http://api:3000/api/webhooks/github`. Only `SMEE_URL` is passed to this container, none of the other values in `.env`.
 
-3. In the App settings, open **Advanced → Recent Deliveries** and **Redeliver** the `ping`. The api log shows the request with status 200 and the body `{"status":"pong"}`.
+3. Check the signature path: in the App settings, open **Advanced → Recent Deliveries** and **Redeliver** a recent `push`. The api log shows `POST /api/webhooks/github` answered 202 (`push ignored`, no app on that branch yet) or 200. A 401 there means the secrets differ (`GITHUB_WEBHOOK_SECRET` vs the App's **Webhook secret**).
 4. Create an app in the panel for a repository and branch, then push a commit to that branch. The api logs `push queued builds` with `builds: 1`, and a `queued` row appears in `builds`:
 
    ```sh
@@ -200,7 +200,8 @@ What the endpoint answers:
 
 Notes:
 
-- smee.io parses each delivery and the client sends it on as re-encoded JSON, not as the bytes GitHub signed. For GitHub's compact JSON this is normally byte-for-byte the same, so the signature still verifies. If a delivery answers 401 through smee but not on GitHub's side, the re-encoding is the first suspect. In production GitHub posts to the API directly and this does not apply.
+- smee.io parses each delivery and the client sends it on as re-encoded JSON, not as the bytes GitHub signed. For GitHub's compact JSON this has been byte-for-byte the same so far (checked in 1.2 with real push deliveries), so the signature verifies. If a delivery answers 401 through smee but the secrets match, the re-encoding is the first suspect. In production GitHub posts to the API directly and this does not apply.
+- **Redeliver** sends the same `X-GitHub-Delivery`, so the API answers `duplicate` for a delivery it already handled. To test again, push a new commit.
 - Anyone with the channel URL can read the deliveries on its page, signatures included. The signature does not cover `X-GitHub-Delivery`, so a replay with a fresh ID is possible; the API does not build the same commit twice for an app, which takes the value out of that. Treat the channel URL like a secret and rotate it if it leaks (below).
 - Stop the forwarder with `docker compose -f infra/compose/compose.yaml --profile webhooks stop smee`.
 
