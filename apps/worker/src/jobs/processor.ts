@@ -1,22 +1,21 @@
 import {
   PIPELINE_QUEUE,
   type BuildJob,
+  type CleanupAppJob,
   type DeployJob,
   type JobName,
   type PipelineJob,
 } from "@liman/shared";
 import { Worker, type ConnectionOptions, type Job } from "bullmq";
 import type { Logger } from "pino";
+import { runCleanup, type CleanupOutcome } from "../pipeline/cleanup-app.js";
 import { runBuild, type BuildOutcome, type PipelineDeps } from "../pipeline/run-build.js";
 import { runDeployment, type DeploymentOutcome } from "../pipeline/run-deployment.js";
 
 /** ROADMAP section 9: on SIGTERM running jobs get this long before they are failed. */
 export const SHUTDOWN_GRACE_MS = 30_000;
 
-export type JobOutcome = BuildOutcome | DeploymentOutcome;
-
-/** `cleanup-app` gets its handler in the next step of 1.5; until then it fails and can be retried. */
-export const NOT_YET_MESSAGE = (name: string) => `"${name}" jobs are not handled yet`;
+export type JobOutcome = BuildOutcome | DeploymentOutcome | CleanupOutcome;
 
 export interface PipelineWorker {
   /**
@@ -50,7 +49,7 @@ export function startPipelineWorker(options: PipelineWorkerOptions): PipelineWor
           shutdown.signal,
         );
       case "cleanup-app":
-        throw new Error(NOT_YET_MESSAGE(job.name));
+        return runCleanup(options.pipeline, (job.data as CleanupAppJob).appId, shutdown.signal);
     }
   };
 

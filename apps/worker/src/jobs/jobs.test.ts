@@ -4,7 +4,9 @@
  */
 import { RedisContainer, type StartedRedisContainer } from "@testcontainers/redis";
 import { PIPELINE_JOB_OPTIONS, PIPELINE_QUEUE, buildCancelKey } from "@liman/shared";
+import { apps } from "@liman/db";
 import { Queue, Worker } from "bullmq";
+import { eq } from "drizzle-orm";
 import { Redis } from "ioredis";
 import { pino } from "pino";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -34,7 +36,7 @@ import {
   startMaintenance,
   type PipelineQueue,
 } from "./maintenance.js";
-import { NOT_YET_MESSAGE, startPipelineWorker, type PipelineWorker } from "./processor.js";
+import { startPipelineWorker, type PipelineWorker } from "./processor.js";
 
 let testDb: TestDb;
 let redisContainer: StartedRedisContainer;
@@ -165,16 +167,54 @@ describe("pipeline worker", () => {
     );
   });
 
-  it("fails cleanup-app jobs until 1.5, so a repeated DELETE can retry them", async () => {
+  it("removes an app being deleted: what runs first, then its rows (cleanup-app)", async () => {
+    const { app } = await seedApp(testDb.client);
+    const build = await seedBuild(testDb.client, app.id);
     startWorker();
-    const appId = "0b1e9f3a-6a51-4f7e-9d43-3f2c7f6f1a99";
-    await queue.add("cleanup-app", { appId }, { jobId: appId });
+    await queue.add("build", { buildId: build.id }, { jobId: build.id });
+    await waitFor(
+      () => statusOf(build.id),
+      (status) => status === "succeeded",
+    );
+    expect(fakeDeployer.serving.get(app.id)).toBeDefined();
+
+    await testDb.client.db.update(apps).set({ status: "deleting" }).where(eq(apps.id, app.id));
+    await queue.add("cleanup-app", { appId: app.id }, { jobId: app.id });
     const job = await waitFor(
-      () => queue.getJob(appId),
+      () => queue.getJob(app.id),
+      (j) => j?.finishedOn !== undefined,
+    );
+    expect(outcomeOf(job)).toBe("removed");
+    expect(fakeDeployer.serving.has(app.id)).toBe(false);
+    expect([...fakeDeployer.containers.values()].filter((c) => c.appId === app.id)).toEqual([]);
+    expect(await testDb.client.db.select().from(apps).where(eq(apps.id, app.id))).toEqual([]);
+    expect(await deploymentsOf(testDb.client, app.id)).toEqual([]);
+  });
+
+  it("fails the cleanup job when containers cannot be removed, keeping the app row", async () => {
+    const { app } = await seedApp(testDb.client, { status: "deleting" });
+    const broken = {
+      ...pipeline(),
+      deployer: {
+        ...fakeDeployer.deployer,
+        removeApp: () => Promise.reject(new Error("daemon down")),
+      },
+    };
+    workers.push(
+      startPipelineWorker({
+        connection: connection(),
+        concurrency: 1,
+        pipeline: broken,
+        logger: silent,
+      }),
+    );
+    await queue.add("cleanup-app", { appId: app.id }, { jobId: app.id });
+    const job = await waitFor(
+      () => queue.getJob(app.id),
       (j) => j?.failedReason !== undefined && j.failedReason !== "",
     );
-    expect(job?.failedReason).toBe(NOT_YET_MESSAGE("cleanup-app"));
-    expect(await job?.getState()).toBe("failed");
+    expect(job?.failedReason).toBe("daemon down");
+    expect(await testDb.client.db.select().from(apps).where(eq(apps.id, app.id))).toHaveLength(1);
   });
 });
 
