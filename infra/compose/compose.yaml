@@ -144,10 +144,12 @@ services:
     <<: *dev-app
     command: ["pnpm", "--filter", "@liman/worker", "dev"]
     # Only what the worker uses, not the whole .env: the webhook secret and the OAuth client
-    # secret stay with the api (least privilege, 1.3 security audit). Values come from .env
-    # through --env-file; the encryption key joins in 1.5, when the worker decrypts env.
+    # secret stay with the api (least privilege, 1.3 security audit; ADR-0007). Values come
+    # from .env through --env-file. The encryption key decrypts env values: masked in build
+    # logs (1.4), given to app containers (1.5).
     environment:
       <<: *dev-env
+      LIMAN_ENCRYPTION_KEY: ${LIMAN_ENCRYPTION_KEY:?set LIMAN_ENCRYPTION_KEY in .env}
       GITHUB_APP_ID: ${GITHUB_APP_ID:?set GITHUB_APP_ID in .env}
       GITHUB_APP_PRIVATE_KEY_PATH: /run/secrets/github_app_key
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}

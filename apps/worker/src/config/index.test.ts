@@ -1,4 +1,4 @@
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,6 +24,7 @@ const validEnv = {
   NODE_ENV: "production",
   DATABASE_URL: "postgres://liman:liman@postgres:5432/liman",
   REDIS_URL: "redis://redis:6379",
+  LIMAN_ENCRYPTION_KEY: randomBytes(32).toString("base64"),
   GITHUB_APP_ID: "123456",
   GITHUB_APP_PRIVATE_KEY_PATH: keyPath,
   REGISTRY_HOST: "localhost:5000",
@@ -32,7 +33,7 @@ const validEnv = {
 describe("loadConfig", () => {
   it("returns a frozen, typed config with defaults", () => {
     const config = loadConfig(validEnv);
-    const { github, ...rest } = config;
+    const { github, encryptionKey, ...rest } = config;
     expect(rest).toEqual({
       nodeEnv: "production",
       logLevel: "info",
@@ -45,6 +46,7 @@ describe("loadConfig", () => {
       deployer: "docker",
     });
     expect(github.appId).toBe(123456);
+    expect(encryptionKey.symmetricKeySize).toBe(32);
     expect(github.privateKey.asymmetricKeyType).toBe("rsa");
     expect(Object.isFrozen(config)).toBe(true);
     expect(Object.isFrozen(github)).toBe(true);
@@ -68,6 +70,7 @@ describe("loadConfig", () => {
     "NODE_ENV",
     "DATABASE_URL",
     "REDIS_URL",
+    "LIMAN_ENCRYPTION_KEY",
     "GITHUB_APP_ID",
     "GITHUB_APP_PRIVATE_KEY_PATH",
     "REGISTRY_HOST",
@@ -78,6 +81,7 @@ describe("loadConfig", () => {
 
   it.each([
     ["REDIS_URL", "localhost:6379"],
+    ["LIMAN_ENCRYPTION_KEY", randomBytes(16).toString("base64")],
     ["REGISTRY_HOST", "http://localhost:5000"],
     ["REGISTRY_HOST", "localhost:5000/liman"],
     ["REGISTRY_HOST", "Registry:5000"],
@@ -86,5 +90,17 @@ describe("loadConfig", () => {
     ["BUILDER", "buildah-job"],
   ])("fails when %s is %s", (name, value) => {
     expect(() => loadConfig({ ...validEnv, [name]: value })).toThrow(EnvValidationError);
+  });
+
+  it("does not echo a bad encryption key", () => {
+    const bad = randomBytes(16).toString("base64");
+    expect(() => loadConfig({ ...validEnv, LIMAN_ENCRYPTION_KEY: bad })).toThrow(
+      /LIMAN_ENCRYPTION_KEY/,
+    );
+    try {
+      loadConfig({ ...validEnv, LIMAN_ENCRYPTION_KEY: bad });
+    } catch (error) {
+      expect((error as Error).message).not.toContain(bad);
+    }
   });
 });

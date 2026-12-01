@@ -2,26 +2,30 @@
  * The build pipeline against a real Postgres, with the fake Builder and Deployer
  * (ROADMAP section 14). Timings are shortened; the logic is the same as in production.
  */
-import { builds } from "@liman/db";
-import { eq } from "drizzle-orm";
+import { buildLogs, builds, envVars } from "@liman/db";
+import type { BuildLogMessage } from "@liman/shared";
+import { asc, eq } from "drizzle-orm";
 import { pino } from "pino";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Builder } from "../builders/builder.js";
 import { createFakeBuilder } from "../builders/fake.js";
 import { DOCKER_DEPLOYER_PENDING_MESSAGE, createDockerDeployer } from "../deployers/docker.js";
 import { createFakeDeployer } from "../deployers/fake.js";
+import { createBuildLogs } from "../logs/writer.js";
 import {
   deploymentsOf,
   getBuild,
   seedApp,
   seedBuild,
   startTestDb,
+  testEnvCipher,
   truncateAll,
   type TestDb,
 } from "../test/db.js";
 import {
   APP_DELETING_MESSAGE,
   CANCELLED_MESSAGE,
+  ENV_DECRYPT_MESSAGE,
   INTERNAL_ERROR_MESSAGE,
   SHUTDOWN_MESSAGE,
   SUSPENDED_MESSAGE,
@@ -59,6 +63,7 @@ function deps(overrides: Partial<PipelineDeps> = {}): PipelineDeps {
     deployer: fakeDeployer.deployer,
     logger: pino({ level: "silent" }),
     timing: { heartbeatMs: 50, cancelPollMs: 20, buildTimeoutMs: 5_000 },
+    envCipher: testEnvCipher,
     ...overrides,
   };
 }
@@ -136,6 +141,7 @@ describe("happy path", () => {
       appId: app.id,
       commitSha: "c".repeat(40),
       repo: { installationId: installation.installationId, repoId: app.repoId },
+      maskSecrets: [],
     });
   });
 });
@@ -410,5 +416,111 @@ describe("shutdown and lost builds", () => {
       failedStage: "deploying",
       errorMessage: WORKER_LOST_MESSAGE,
     });
+  });
+});
+
+describe("build log", () => {
+  /** A real log writer whose published messages are kept in memory. */
+  function recordedLogs() {
+    const messages: BuildLogMessage[] = [];
+    const store = createBuildLogs({
+      db: testDb.client.db,
+      publisher: {
+        publish(_channel, message) {
+          messages.push(JSON.parse(message) as BuildLogMessage);
+          return Promise.resolve(1);
+        },
+      },
+      logger: pino({ level: "silent" }),
+      flushMs: 10,
+    });
+    return { store, messages };
+  }
+
+  const lines = async (buildId: string) =>
+    (
+      await testDb.client.db
+        .select()
+        .from(buildLogs)
+        .where(eq(buildLogs.buildId, buildId))
+        .orderBy(asc(buildLogs.seq))
+    ).map((row) => row.line);
+
+  async function addEnv(appId: string, key: string, value: string) {
+    await testDb.client.db
+      .insert(envVars)
+      .values({ appId, key, valueEnc: testEnvCipher.encrypt(appId, key, value) });
+  }
+
+  it("stores the output with stage lines and publishes end after the final status", async () => {
+    const { app } = await seedApp(testDb.client);
+    const build = await seedBuild(testDb.client, app.id);
+    const { store, messages } = recordedLogs();
+    expect(await runBuild(deps({ buildLogs: store }), build.id, never())).toBe("succeeded");
+
+    expect(await lines(build.id)).toEqual([
+      "fake cloning",
+      "▶ building",
+      "fake building",
+      "▶ pushing",
+      "fake pushing",
+      "▶ deploying",
+      expect.stringContaining("fake deploy"),
+      "✔ Build succeeded",
+    ]);
+    expect(messages.at(-1)).toEqual({ type: "end", status: "succeeded" });
+    expect(messages.filter((m) => m.type === "end")).toHaveLength(1);
+  });
+
+  it("masks the app's env values in the output and passes them to the builder", async () => {
+    const { app } = await seedApp(testDb.client);
+    await addEnv(app.id, "API_TOKEN", "tok-123456789");
+    const build = await seedBuild(testDb.client, app.id);
+    fakeBuilder.set({ output: ["echo tok-123456789 done"] });
+    const { store } = recordedLogs();
+    await runBuild(deps({ buildLogs: store }), build.id, never());
+
+    expect(await lines(build.id)).toContain("echo **** done");
+    expect((await lines(build.id)).join(" ")).not.toContain("tok-123456789");
+    expect(fakeBuilder.runs.at(-1)?.maskSecrets).toEqual(["tok-123456789"]);
+  });
+
+  it("fails the build when the env values cannot be decrypted", async () => {
+    const { app } = await seedApp(testDb.client);
+    // Encrypted for another app: the AAD does not match, like a changed key.
+    const other = await seedApp(testDb.client);
+    await testDb.client.db.insert(envVars).values({
+      appId: app.id,
+      key: "SECRET",
+      valueEnc: testEnvCipher.encrypt(other.app.id, "SECRET", "value"),
+    });
+    const build = await seedBuild(testDb.client, app.id);
+    const { store, messages } = recordedLogs();
+    const runsBefore = fakeBuilder.runs.length;
+    expect(await runBuild(deps({ buildLogs: store }), build.id, never())).toBe("failed");
+    expect(await getBuild(testDb.client, build.id)).toMatchObject({
+      status: "failed",
+      failedStage: "cloning",
+      errorMessage: ENV_DECRYPT_MESSAGE,
+    });
+    expect(fakeBuilder.runs).toHaveLength(runsBefore);
+    expect(await lines(build.id)).toEqual([ENV_DECRYPT_MESSAGE]);
+    expect(messages.at(-1)).toEqual({ type: "end", status: "failed" });
+  });
+
+  it("publishes end for a build cancelled because its app is being deleted", async () => {
+    const { app } = await seedApp(testDb.client, { status: "deleting" });
+    const build = await seedBuild(testDb.client, app.id);
+    const { store, messages } = recordedLogs();
+    expect(await runBuild(deps({ buildLogs: store }), build.id, never())).toBe("cancelled");
+    expect(messages.at(-1)).toEqual({ type: "end", status: "cancelled" });
+  });
+
+  it("writes nothing for a build it did not claim", async () => {
+    const { app } = await seedApp(testDb.client);
+    const build = await seedBuild(testDb.client, app.id, { status: "cancelled" });
+    const { store, messages } = recordedLogs();
+    expect(await runBuild(deps({ buildLogs: store }), build.id, never())).toBe("skipped");
+    expect(messages).toEqual([]);
   });
 });

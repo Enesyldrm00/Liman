@@ -1,9 +1,10 @@
-import type { Database } from "@liman/db";
+import { EnvDecryptError, type Database, type EnvCipher } from "@liman/db";
 import { WORKER_CANCELLABLE_BUILD_STATUSES } from "@liman/shared";
 import type { Logger } from "pino";
 import type { Builder } from "../builders/builder.js";
 import type { Deployer } from "../deployers/deployer.js";
-import type { LineSink } from "../logs/lines.js";
+import { discardBuildLogs, type BuildLogWriter, type BuildLogs } from "../logs/writer.js";
+import { loadEnvSecrets } from "./env-secrets.js";
 import { AbortedError, StepError, abortReason, throwIfAborted } from "./errors.js";
 import {
   advanceBuild,
@@ -14,6 +15,7 @@ import {
   heartbeat,
   startDeploy,
   type ActiveStage,
+  type ClaimedBuild,
 } from "./transitions.js";
 
 // The pipeline for one build (ROADMAP sections 8 and 9, ADR-0004, ADR-0005):
@@ -46,8 +48,10 @@ export interface PipelineDeps {
   deployer: Deployer;
   logger: Logger;
   timing: PipelineTiming;
-  /** Where build output goes. 1.4 writes it to the database; until then it is dropped. */
-  buildLog?: (buildId: string) => LineSink;
+  /** Decrypts the app's env values, which are masked in the build log. */
+  envCipher: EnvCipher;
+  /** Where build output goes (ROADMAP section 11). Without it the output is dropped. */
+  buildLogs?: BuildLogs;
 }
 
 export type BuildOutcome =
@@ -64,6 +68,8 @@ export const SHUTDOWN_MESSAGE = "worker shutdown";
 export const APP_DELETING_MESSAGE = "Cancelled: the app is being deleted";
 export const SUSPENDED_MESSAGE =
   "The GitHub App installation for this app is suspended or was removed";
+export const ENV_DECRYPT_MESSAGE =
+  "The app's env values could not be decrypted; LIMAN_ENCRYPTION_KEY may have changed";
 export const INTERNAL_ERROR_MESSAGE = "Internal error in the worker; see the worker logs";
 export const timeoutMessage = (seconds: number) =>
   `timeout: clone, build and push took longer than ${String(seconds)} seconds`;
@@ -89,22 +95,52 @@ export async function runBuild(
   buildId: string,
   shutdown: AbortSignal,
 ): Promise<BuildOutcome> {
-  const { db, logger } = deps;
-  const claimed = await claimBuild(db, buildId);
+  const claimed = await claimBuild(deps.db, buildId);
   if (!claimed) {
-    logger.debug({ buildId }, "build is not queued any more, skipping");
+    deps.logger.debug({ buildId }, "build is not queued any more, skipping");
     return "skipped";
   }
-  const log = deps.buildLog?.(buildId) ?? (() => undefined);
+  // Opened right after the claim and closed after the final status is written, on every
+  // path: readers of the live log get their `end` message.
+  const writer = (deps.buildLogs ?? discardBuildLogs).open(buildId);
+  try {
+    return await runClaimed(deps, claimed, writer, shutdown);
+  } finally {
+    await writer.close();
+  }
+}
+
+async function runClaimed(
+  deps: PipelineDeps,
+  claimed: ClaimedBuild,
+  writer: BuildLogWriter,
+  shutdown: AbortSignal,
+): Promise<BuildOutcome> {
+  const { db, logger } = deps;
+  const buildId = claimed.id;
+  const log = writer.log;
   const buildLogger = logger.child({ buildId, appId: claimed.appId });
   buildLogger.info("build claimed");
 
   if (claimed.app.status === "deleting") {
+    log("system", APP_DELETING_MESSAGE);
     return (await cancelBuild(db, buildId, "cloning", APP_DELETING_MESSAGE)) ? "cancelled" : "lost";
   }
   if (claimed.installation.suspended) {
+    log("system", SUSPENDED_MESSAGE);
     return (await failBuild(db, buildId, "cloning", SUSPENDED_MESSAGE)) ? "failed" : "lost";
   }
+
+  let maskSecrets: string[];
+  try {
+    maskSecrets = await loadEnvSecrets(db, deps.envCipher, claimed.appId);
+  } catch (error) {
+    if (!(error instanceof EnvDecryptError)) throw error;
+    buildLogger.error("could not decrypt the app's env values");
+    log("system", ENV_DECRYPT_MESSAGE);
+    return (await failBuild(db, buildId, "cloning", ENV_DECRYPT_MESSAGE)) ? "failed" : "lost";
+  }
+  writer.addSecrets(maskSecrets);
 
   let stage: ActiveStage = "cloning";
   let lost = false;
@@ -198,6 +234,7 @@ export async function runBuild(
         appId: claimed.appId,
         commitSha: claimed.commitSha,
         repo: { installationId: claimed.installation.githubId, repoId: claimed.app.repoId },
+        maskSecrets,
       },
       {
         signal,
@@ -235,6 +272,7 @@ export async function runBuild(
       { signal: AbortSignal.any([shutdown, lostController.signal]), log },
     );
     if (!(await finishDeploy(db, claimed, deploymentId))) throw new OwnershipLost();
+    log("system", "✔ Build succeeded");
     buildLogger.info("build succeeded");
     return "succeeded";
   } catch (error) {
@@ -279,6 +317,7 @@ export async function runBuild(
       outcome = "failed";
     }
     buildLogger.info({ stage, outcome, recorded: done }, "build finished");
+    if (done) log("system", `✖ Build ${outcome} while ${stage}`);
     return done ? outcome : "lost";
   }
 }
