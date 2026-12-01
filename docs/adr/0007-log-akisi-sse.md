@@ -19,7 +19,7 @@ Build çıktısı worker'da üretiliyor, kullanıcı ise panelde. Push'tan sonra
   
   Sıra tersine çevrilseydi (önce oku, sonra abone ol), aradaki anda yayınlanan satırlar kaybolurdu.
 - **Bütün yazmalar tek bir zincirden geçiyor.** Geçmiş, tampon ve canlı satırlar iç içe geçmiyor ve gönderilen son `seq` yalnızca artıyor. Canlı bir mesajda `seq` atlıyorsa (yayın kaybolmuş ya da Redis'e yeniden bağlanılmış olabilir) önce tablodan eksikler okunuyor.
-- **Süreç başına tek Redis abone bağlantısı.** API'deki "hub", her build kanalına bir kez abone oluyor ve mesajları o build'in bütün istemcilerine dağıtıyor. Son istemci gidince abonelik kaldırılıyor. İstemci başına bağlantı açmak, birkaç sekmeyle Redis'in bağlantı sınırını zorlardı. Aynı bağlantıdaki komutlar sırayla işlendiği için, bir aboneliği kaldırma isteğinin hemen ardından gelen yeni abonelik bozulmuyor.
+- **Süreç başına tek Redis abone bağlantısı.** API'deki "hub", her build kanalına bir kez abone oluyor ve mesajları o build'in bütün istemcilerine dağıtıyor. Son istemci gidince abonelik kaldırılıyor. İstemci başına bağlantı açmak, birkaç sekmeyle Redis'in bağlantı sınırını zorlardı. Abonelik onaylanmışsa UNSUBSCRIBE hemen gönderiliyor; aynı bağlantıdaki komutlar sırayla işlendiği için ardından gelen yeni bir abonelik bozulmuyor. SUBSCRIBE henüz yoldaysa ve bu arada aynı build için yeni bir istemci geldiyse, UNSUBSCRIBE hiç gönderilmiyor; yoksa yeni istemcinin aboneliğini silerdi (inceleme bulgusu).
 - **`end` mesajı ve yedek kapanış.** Worker build'in son durumu yazıldıktan ve son satırlar da yazılıp yayınlandıktan sonra `end` yayınlıyor; SSE ucu bunu görünce kalan satırları tablodan okuyup `end` olayını gönderiyor ve kapanıyor. Ancak bazı build'ler `end` almadan bitiyor:
   - API kuyruktaki build'i iptal ediyor.
   - Reaper build'i düşürüyor.
@@ -27,9 +27,11 @@ Build çıktısı worker'da üretiliyor, kullanıcı ise panelde. Push'tan sonra
   
   Bu yüzden 15 saniyelik heartbeat aynı zamanda bir "yetişme" turu. Tablodan eksik satırlar okunuyor ve build durumuna bakılıyor. Build bitmişse ve bitişinin üzerinden 5 saniye geçmişse akış kapanıyor. 5 saniyelik pay gerekli, çünkü worker son durumu yazdıktan *sonra* son satırlarını gönderiyor; erken kapatmak onları kaçırırdı. Panelden iptal edilen kuyruktaki build için API `end`'i kendisi yayınlıyor.
 - **Redis yoksa yoklama.** Abonelik açılamazsa akış kapanmıyor; tablo 2 saniyede bir okunuyor. Yayın yalnızca bir hızlandırıcı, doğruluk tablodan geliyor (ADR-0005'teki "gerçeğin kaynağı Postgres" ilkesiyle aynı).
-- **Yavaş istemci belleği doldurmuyor.** `res.write` `false` dönerse soket boşalana kadar bekleniyor; 20.000 satırlık geçmiş sayfa sayfa (1000 satır) gönderiliyor.
+- **Yavaş istemci belleği doldurmuyor.** `res.write` `false` dönerse soket boşalana kadar bekleniyor; 20.000 satırlık geçmiş sayfa sayfa (1000 satır) gönderiliyor. İstemci meşgulken (geçmiş okunurken ya da soket dolu) gelen canlı mesajlardan en fazla 10'u tutuluyor. Fazlası gelirse yalnızca "geride kaldı" bayrağı konuyor ve istemci boşalınca eksikler tablodan okunuyor; satırlar zaten orada. 30 saniye boyunca okumayan istemcinin bağlantısı kapatılıyor; tarayıcı yeniden bağlanıp `Last-Event-ID` ile devam ediyor.
+- **Kapanış.** API kapanırken ayrı bir sinyal bütün akışları bitiriyor; buna Redis yokken yoklama yapan ve hub'a kayıtlı olmayan akışlar da dahil. Aksi halde `server.close()` build bitene kadar beklerdi. Kapanmakta olan hub'a gelen abonelik isteği yoklamaya düşmüyor, akışı bitiriyor.
 - **Sıkıştırma yok.** API'de sıkıştırma ara katmanı yok. `Cache-Control: no-cache, no-transform` ve `X-Accel-Buffering: no` başlıkları aradaki bir vekil sunucunun akışı sıkıştırıp tamponlamasını engelliyor.
-- **Maskeleme.** Worker, uygulamanın env değerlerini çözüp maskeleme listesine ekliyor. Bunun için worker artık `LIMAN_ENCRYPTION_KEY`'i alıyor; 1.5'te konteynere env vermek için zaten gerekecekti. Değerler builder'a da veriliyor, böylece uzun bir satır kesilmeden önce maskeleniyor. Env değerleri çözülemiyorsa (anahtar değişmiş olabilir) build `failed (cloning)` oluyor; deploy da zaten başarısız olurdu.
+- **Maskeleme.** Worker, uygulamanın env değerlerini çözüp maskeleme listesine ekliyor. Bunun için worker artık `LIMAN_ENCRYPTION_KEY`'i alıyor; 1.5'te konteynere env vermek için zaten gerekecekti. Değerler builder'a ve git'e de veriliyor, böylece uzun bir satır kesilmeden önce maskeleniyor. Çıktı satırlara bölündüğü için çok satırlı bir değer (PEM anahtarı, JSON kimlik bilgisi) hiçbir satırda bütün olarak görünmez; bu yüzden böyle bir değerin 8 karakterden uzun her satırı da ayrıca maskeleniyor. Satır sonu olmayan bir çıktı zorla bölünürken en uzun sır kadar uç bir sonraki parçaya taşınıyor, böylece bölme noktasına denk gelen sır yine bütün görülüyor. Env değerleri çözülemiyorsa (anahtar değişmiş olabilir) build `failed (cloning)` oluyor; deploy da zaten başarısız olurdu. Env okunurken başka bir hata olursa (DB kopması) build aynı anda iç hata mesajıyla düşüyor, reaper'ı beklemiyor.
+- **Worker logunda build çıktısı yok.** `build_logs`'a yazma başarısız olursa Drizzle'ın hata mesajı sorgu parametrelerini, yani satırların kendisini içeriyor. Worker bu tür hatalarda yalnızca Postgres hata kodunu ve adları logluyor (`errorFields`, API'deki `safeError` ile aynı kural; ikisi de `@liman/db`'de).
 - **Bölüm 11'den bilinçli sapma: webhook sırrı worker'a verilmiyor.** Bölüm 11 maskelenecek sırlar arasında webhook sırrını da sayıyor. Ancak bu sır hiçbir build sürecine girmiyor, yalnızca API'de duruyor; dolayısıyla build loguna sızamaz. Worker'a vermek sızma yüzeyini büyütür ve 1.3'teki en az yetki kararını bozardı (compose'da worker'a yalnızca kullandığı değişkenler geçiyor).
 - **Panelde satırlar toplu ekleniyor.** EventSource'tan gelen satırlar 50 ms'lik paketlerle listeye ekleniyor. Satır başına render, 20.000 satırlık bir geçmişte sayfayı kilitlerdi.
 
@@ -53,11 +55,18 @@ Build çıktısı worker'da üretiliyor, kullanıcı ise panelde. Push'tan sonra
     - `end` gelmeden biten build'in kapanması
     - Tek abonelik
     - Redis yokken yoklama
-    - Kapanışta akışların bitmesi
+    - Kapanışta akışların bitmesi (yoklama yapanlar dahil)
+    - Kuyruk taşınca satır kaybolmaması
+    - Hub'da ayrılıp hemen geri gelen istemcinin mesaj alması
+    - Senaryo 5: API `queued` okuduktan sonra worker'ın claim etmesi
+    - int4 dışı `after_seq` ve bozuk `Last-Event-ID` için 400
+  - `lines.test.ts`: çok satırlı değerler ve uzun sırrın zorla bölmede bütün kalması.
 - `seq` ayıklaması geçici olarak kapatıldığında iki SSE testi kırılıyor.
-- API kapanırken hub bütün akışları bitiriyor; tarayıcılar yeniden bağlanıyor ve `Last-Event-ID` ile devam ediyor.
+- API kapanırken bütün akışlar bitiyor; tarayıcılar yeniden bağlanıyor ve `Last-Event-ID` ile devam ediyor.
 - **Kırılgan noktalar:**
-  - Worker'ın DB'ye yazamadığı satırlar kalıcı olarak kayboluyor (bir uyarı loglanıyor). `seq`'te boşluk kalıyor ve o build'in her canlı mesajı tabloya fazladan bir okuma yaptırıyor.
+  - Worker'ın DB'ye yazamadığı satırlar kalıcı olarak kayboluyor (yalnızca hata kodu loglanıyor). `seq`'te boşluk kalıyor ve o build'in her canlı mesajı tabloya fazladan bir okuma yaptırıyor.
   - 5 saniyelik pay bir tahmin. Worker son durumu yazdıktan sonra 5 saniyeden uzun takılırsa son satırlar akışa girmez; sayfa yenilenince tablodan gelir.
   - SSE bağlantısı açıkken oturum süresi dolarsa akış build bitene kadar sürüyor; yeniden bağlanma 401 alıyor ve panel "Disconnected" gösteriyor.
+  - Çok satırlı bir değerin 8 karakterden kısa satırları ayrı maskelenmiyor; çok genel parçaları (`{`, `}`) maskelemek bütün logu yıldızlardı.
+  - Yazma zaman aşımı yalnızca soket dolduğunda devreye giriyor; kullanıcı başına akış sınırı yok.
   - `EventSource` 401/404 cevabında yeniden denemiyor; panel bunu "Disconnected" olarak gösteriyor, ayrıntıyı vermiyor.

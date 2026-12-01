@@ -51,6 +51,13 @@ export class FakeEventSource {
     });
   }
 
+  /** A message whose data is not a log line (or not JSON at all). */
+  sendRaw(data: string) {
+    act(() => {
+      this.onmessage?.(new MessageEvent("message", { data }));
+    });
+  }
+
   end(status: BuildStatus) {
     act(() => {
       const event = new MessageEvent("end", { data: JSON.stringify({ status }) });

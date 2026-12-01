@@ -109,6 +109,17 @@ describe("build page", () => {
     expect(screen.getAllByText("once")).toHaveLength(1);
   });
 
+  it("skips a message that is not a log line", async () => {
+    signedIn({});
+    renderApp(`/builds/${build.id}`);
+    await screen.findByRole("heading", { name: "Add login page" });
+    const stream = lastStream();
+    stream.sendRaw("not json");
+    stream.sendRaw(JSON.stringify({ seq: "x" }));
+    stream.send(logLine("stdout", "after the bad ones", 1));
+    expect(await screen.findByText("after the bad ones")).toBeInTheDocument();
+  });
+
   it("shows when the connection drops and when it is refused", async () => {
     signedIn({});
     renderApp(`/builds/${build.id}`);

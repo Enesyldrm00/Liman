@@ -30,6 +30,15 @@ export interface BuildLog {
 
 const endSchema = z.object({ status: z.enum(BUILD_STATUSES) });
 
+/** `data` of an event, or undefined when it is not JSON (never from our server). */
+function parseData(data: string): unknown {
+  try {
+    return JSON.parse(data);
+  } catch {
+    return undefined;
+  }
+}
+
 /** Lines are added to the list in batches: a 20,000-line history would re-render per line. */
 const FLUSH_MS = 50;
 
@@ -69,7 +78,7 @@ export function useBuildLog(buildId: string, onEnd?: (status: BuildStatus) => vo
       update(() => ({ connection: "open" }));
     };
     source.onmessage = (event: MessageEvent<string>) => {
-      const parsed = logLineSchema.safeParse(JSON.parse(event.data));
+      const parsed = logLineSchema.safeParse(parseData(event.data));
       // The server never repeats a seq; this guards the list against a bad resume.
       if (!parsed.success || parsed.data.seq <= lastSeq) return;
       lastSeq = parsed.data.seq;
@@ -80,7 +89,7 @@ export function useBuildLog(buildId: string, onEnd?: (status: BuildStatus) => vo
       // Closed by us: otherwise EventSource would reconnect after the server hangs up.
       source.close();
       flush();
-      const parsed = endSchema.safeParse(JSON.parse(event.data));
+      const parsed = endSchema.safeParse(parseData(event.data));
       const status = parsed.success ? parsed.data.status : null;
       update(() => ({ connection: "ended", endStatus: status }));
       if (status) onEndRef.current?.(status);
