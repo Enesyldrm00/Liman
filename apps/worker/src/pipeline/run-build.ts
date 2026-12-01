@@ -340,6 +340,10 @@ async function runClaimed(
     } else if (error instanceof StepError) {
       done = await failBuild(db, buildId, stage, error.message);
       outcome = "failed";
+    } else if (error instanceof EnvDecryptError) {
+      // The deploy reads the env again; the key can have changed since the claim.
+      done = await failBuild(db, buildId, stage, ENV_DECRYPT_MESSAGE);
+      outcome = "failed";
     } else {
       buildLogger.error({ stage, ...errorFields(error) }, "build failed with an unexpected error");
       done = await failBuild(db, buildId, stage, INTERNAL_ERROR_MESSAGE);

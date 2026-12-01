@@ -79,7 +79,13 @@ const worker = startPipelineWorker({
   },
 });
 
-const stopMaintenance = startMaintenance({ db: dbClient.db, queue, builder, logger });
+const stopMaintenance = startMaintenance({
+  db: dbClient.db,
+  pool: dbClient.pool,
+  queue,
+  builder,
+  logger,
+});
 
 logger.info(
   { nodeEnv: config.nodeEnv, concurrency: config.concurrency, registry: config.registryHost },

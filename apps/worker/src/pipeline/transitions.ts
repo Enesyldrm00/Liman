@@ -329,6 +329,112 @@ export async function finishDeploy(
   });
 }
 
+/** A `pending` rollback or redeploy, as the deploy job needs it. */
+export interface RequestedDeployment {
+  readonly id: string;
+  readonly appId: string;
+  readonly buildId: string;
+  readonly kind: "rollback" | "redeploy";
+  readonly imageRef: string;
+}
+
+/**
+ * The rollback or redeploy `deploymentId`, if it is still `pending`. Null otherwise: done,
+ * failed by the reaper, or gone with its app. A job for it then does nothing.
+ */
+export async function pendingRequestedDeployment(
+  db: Database,
+  deploymentId: string,
+): Promise<RequestedDeployment | null> {
+  const [row] = await db
+    .select({
+      id: deployments.id,
+      appId: deployments.appId,
+      buildId: deployments.buildId,
+      kind: deployments.kind,
+      imageRef: deployments.imageRef,
+    })
+    .from(deployments)
+    .where(
+      and(
+        eq(deployments.id, deploymentId),
+        eq(deployments.status, "pending"),
+        inArray(deployments.kind, ["rollback", "redeploy"]),
+      ),
+    );
+  if (!row || row.kind === "build") return null;
+  return { ...row, kind: row.kind };
+}
+
+/**
+ * A rollback or redeploy `pending → active`, the previous active one `superseded`, in one
+ * transaction (ROADMAP section 8). False, changing nothing, when it is no longer pending.
+ */
+export async function finishRequestedDeployment(
+  db: Database,
+  appId: string,
+  deploymentId: string,
+): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    const [row] = await tx
+      .select({ status: deployments.status })
+      .from(deployments)
+      .where(eq(deployments.id, deploymentId))
+      .for("update");
+    if (row?.status !== "pending") return false;
+    await tx
+      .update(deployments)
+      .set({ status: "superseded" })
+      .where(and(eq(deployments.appId, appId), eq(deployments.status, "active")));
+    await tx
+      .update(deployments)
+      .set({ status: "active", finishedAt: sql`now()` })
+      .where(eq(deployments.id, deploymentId));
+    return true;
+  });
+}
+
+/** A rollback or redeploy `pending → failed`. False when it was no longer pending. */
+export async function failRequestedDeployment(
+  db: Database,
+  deploymentId: string,
+  message: string,
+): Promise<boolean> {
+  const rows = await db
+    .update(deployments)
+    .set({ status: "failed", errorMessage: cut(message), finishedAt: sql`now()` })
+    .where(and(eq(deployments.id, deploymentId), eq(deployments.status, "pending")))
+    .returning({ id: deployments.id });
+  return rows.length === 1;
+}
+
+/**
+ * Rollbacks and redeploys still `pending` after `olderThanSeconds`, oldest first, with their
+ * age. The reconciler re-adds their jobs; past the give-up age the reaper fails them.
+ */
+export async function stalePendingRequests(
+  db: Database,
+  olderThanSeconds: number,
+): Promise<{ id: string; appId: string; ageSeconds: number }[]> {
+  const rows = await db
+    .select({
+      id: deployments.id,
+      appId: deployments.appId,
+      ageSeconds: sql<number>`extract(epoch from now() - ${deployments.createdAt})::float8`,
+    })
+    .from(deployments)
+    .where(
+      and(
+        eq(deployments.status, "pending"),
+        inArray(deployments.kind, ["rollback", "redeploy"]),
+        lt(deployments.createdAt, sql`now() - make_interval(secs => ${olderThanSeconds})`),
+      ),
+    )
+    .orderBy(deployments.createdAt)
+    .limit(500);
+  return rows;
+}
+
 /** Message the reaper writes on builds whose worker stopped sending heartbeats. */
 export const WORKER_LOST_MESSAGE = "worker lost";
 

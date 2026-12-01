@@ -18,13 +18,17 @@ import {
   getBuild,
   seedApp,
   seedBuild,
+  seedRequest,
   startTestDb,
   testEnvCipher,
   truncateAll,
   type TestDb,
 } from "../test/db.js";
 import { createCancelFlags } from "./cancel-flags.js";
+import { acquireAppLock } from "../pipeline/deploy-lock.js";
 import {
+  GIVE_UP_PENDING_AFTER_SECONDS,
+  reconcilePendingDeployments,
   reconcileQueuedBuilds,
   runMaintenance,
   startMaintenance,
@@ -228,7 +232,7 @@ describe("reaper", () => {
     // A worker claimed it and died: the heartbeat stopped 90 seconds ago.
     const build = await seedBuild(testDb.client, app.id, { status: "building", secondsAgo: 90 });
 
-    await runMaintenance({ db: testDb.client.db, queue, logger: silent });
+    await runMaintenance({ db: testDb.client.db, pool: testDb.client.pool, queue, logger: silent });
 
     expect(await getBuild(testDb.client, build.id)).toMatchObject({
       status: "failed",
@@ -240,7 +244,7 @@ describe("reaper", () => {
   it("lets BullMQ re-delivering the dead worker's job do nothing", async () => {
     const { app } = await seedApp(testDb.client);
     const build = await seedBuild(testDb.client, app.id, { status: "building", secondsAgo: 90 });
-    await runMaintenance({ db: testDb.client.db, queue, logger: silent });
+    await runMaintenance({ db: testDb.client.db, pool: testDb.client.pool, queue, logger: silent });
     startWorker();
     await queue.add("build", { buildId: build.id }, { jobId: build.id });
 
@@ -336,6 +340,7 @@ describe("reconciler (scenario 8)", () => {
 
     const stop = startMaintenance({
       db: testDb.client.db,
+      pool: testDb.client.pool,
       queue,
       builder: fakeBuilder.builder,
       logger: silent,
@@ -365,6 +370,7 @@ describe("reconciler (scenario 8)", () => {
 
     const stop = startMaintenance({
       db: testDb.client.db,
+      pool: testDb.client.pool,
       queue,
       builder: slowBuilder,
       logger: silent,
@@ -380,5 +386,77 @@ describe("reconciler (scenario 8)", () => {
     await stop();
     expect(pruneAborted).toBe(true);
     expect(Date.now() - started).toBeLessThan(1_000);
+  });
+});
+
+describe("rollback and redeploy jobs (1.5)", () => {
+  /** An app with one succeeded build; returns it and its image. */
+  async function liveApp() {
+    const { app } = await seedApp(testDb.client);
+    const build = await seedBuild(testDb.client, app.id, { secondsAgo: 60 });
+    startWorker();
+    await queue.add("build", { buildId: build.id }, { jobId: build.id });
+    await waitFor(
+      () => statusOf(build.id),
+      (status) => status === "succeeded",
+    );
+    const [deployment] = await deploymentsOf(testDb.client, app.id);
+    return { app, build, imageRef: deployment?.imageRef ?? "" };
+  }
+
+  const statusOfDeployment = async (appId: string, id: string) =>
+    (await deploymentsOf(testDb.client, appId)).find((row) => row.id === id)?.status;
+
+  it("processes a deploy job from the queue", async () => {
+    const { app, build, imageRef } = await liveApp();
+    const redeploy = await seedRequest(testDb.client, app.id, build.id, {
+      kind: "redeploy",
+      imageRef,
+    });
+    await queue.add("deploy", { deploymentId: redeploy.id }, { jobId: redeploy.id });
+    await waitFor(
+      () => statusOfDeployment(app.id, redeploy.id),
+      (status) => status === "active",
+    );
+    expect(outcomeOf(await queue.getJob(redeploy.id))).toBe("deployed");
+  });
+
+  it("re-adds the job of a rollback whose job never reached Redis", async () => {
+    const { app, build, imageRef } = await liveApp();
+    const rollback = await seedRequest(testDb.client, app.id, build.id, {
+      imageRef,
+      secondsAgo: 40,
+    });
+    const result = await reconcilePendingDeployments({
+      db: testDb.client.db,
+      pool: testDb.client.pool,
+      queue,
+    });
+    expect(result).toEqual({ requeued: 1, failed: 0 });
+    await waitFor(
+      () => statusOfDeployment(app.id, rollback.id),
+      (status) => status === "active",
+    );
+  });
+
+  it("gives up on a pending rollback nobody deploys, but not while its app is locked", async () => {
+    const { app, build, imageRef } = await liveApp();
+    await Promise.all(workers.splice(0).map((worker) => worker.close(0)));
+    const old = GIVE_UP_PENDING_AFTER_SECONDS + 10;
+    const rollback = await seedRequest(testDb.client, app.id, build.id, {
+      imageRef,
+      secondsAgo: old,
+    });
+    const deps = { db: testDb.client.db, pool: testDb.client.pool, queue };
+
+    const lock = await acquireAppLock(testDb.client.pool, app.id, {
+      signal: new AbortController().signal,
+    });
+    expect(await reconcilePendingDeployments(deps)).toEqual({ requeued: 0, failed: 0 });
+    await lock.release();
+
+    expect(await reconcilePendingDeployments(deps)).toEqual({ requeued: 0, failed: 1 });
+    const row = (await deploymentsOf(testDb.client, app.id)).find((r) => r.id === rollback.id);
+    expect(row).toMatchObject({ status: "failed", errorMessage: WORKER_LOST_MESSAGE });
   });
 });
