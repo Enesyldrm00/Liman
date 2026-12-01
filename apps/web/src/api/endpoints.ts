@@ -2,6 +2,8 @@ import {
   appPageSchema,
   appSchema,
   branchPageSchema,
+  buildPageSchema,
+  buildSchema,
   currentUserSchema,
   envListSchema,
   installationListSchema,
@@ -9,6 +11,8 @@ import {
   type App,
   type AppPage,
   type BranchPage,
+  type Build,
+  type BuildPage,
   type CreateAppBody,
   type CurrentUser,
   type EnvList,
@@ -92,3 +96,23 @@ export function fetchEnv(appId: string): Promise<EnvList> {
 export function replaceEnv(appId: string, body: EnvPutBody): Promise<EnvList> {
   return sendJson("PUT", `${appPath(appId)}/env`, body, envListSchema);
 }
+
+/** Newest first; `cursor` comes from the last page. */
+export function fetchBuilds(appId: string, cursor: string | null): Promise<BuildPage> {
+  const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+  return getJson(`${appPath(appId)}/builds${query}`, buildPageSchema);
+}
+
+const buildPath = (id: string) => `/api/builds/${encodeURIComponent(id)}`;
+
+export function fetchBuild(id: string): Promise<Build> {
+  return getJson(buildPath(id), buildSchema);
+}
+
+/** A queued build is cancelled at once; a running one stops within a second. */
+export function cancelBuild(id: string): Promise<Build> {
+  return sendJson("POST", `${buildPath(id)}/cancel`, undefined, buildSchema);
+}
+
+/** The SSE endpoint for `EventSource`; it resumes with `Last-Event-ID` by itself. */
+export const buildLogStreamPath = (id: string) => `${buildPath(id)}/logs/stream`;

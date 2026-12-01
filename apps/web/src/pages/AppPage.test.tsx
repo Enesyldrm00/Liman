@@ -27,11 +27,33 @@ const envList = {
   ],
 };
 
+const builds = {
+  items: [
+    {
+      id: "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
+      appId: app.id,
+      trigger: "push",
+      commitSha: "0123456789abcdef0123456789abcdef01234567",
+      commitMessage: "Fix the header\n\nLonger text.",
+      commitAuthor: "octocat",
+      status: "failed",
+      failedStage: "building",
+      errorMessage: "Image build failed",
+      imageRef: null,
+      queuedAt: "2026-12-01T10:00:00.000Z",
+      startedAt: "2026-12-01T10:00:01.000Z",
+      finishedAt: "2026-12-01T10:01:00.000Z",
+    },
+  ],
+  nextCursor: null,
+};
+
 function signedIn(routes: Routes) {
   return stubFetch({
     "GET /api/me": { body: testUser },
     [`GET ${appPath}`]: { body: app },
     [`GET ${appPath}/env`]: { body: envList },
+    [`GET ${appPath}/builds`]: { body: builds },
     ...routes,
   });
 }
@@ -52,6 +74,20 @@ describe("app page", () => {
     );
     expect(screen.getByText("octocat/blog")).toBeInTheDocument();
     expect(screen.getByText("/healthz")).toBeInTheDocument();
+  });
+
+  it("lists the app's builds with links to their logs", async () => {
+    signedIn({});
+    renderApp(`/apps/${app.id}`);
+    const link = await screen.findByRole("link", { name: "Fix the header" });
+    expect(link).toHaveAttribute("href", `/builds/${builds.items[0]?.id ?? ""}`);
+    expect(screen.getByText("failed (building)")).toBeInTheDocument();
+  });
+
+  it("says when there are no builds yet", async () => {
+    signedIn({ [`GET ${appPath}/builds`]: { body: { items: [], nextCursor: null } } });
+    renderApp(`/apps/${app.id}`);
+    expect(await screen.findByText(/No builds yet/)).toBeInTheDocument();
   });
 
   it("says when the app does not exist or is not the user's", async () => {
