@@ -1,4 +1,4 @@
-import type { Database } from "@liman/db";
+import { errorFields, type Database } from "@liman/db";
 import type { JobName, PipelineJob } from "@liman/shared";
 import type { Queue } from "bullmq";
 import type { Logger } from "pino";
@@ -34,7 +34,7 @@ export async function reconcileQueuedBuilds(
     try {
       if (await requeue(queue, buildId)) requeued += 1;
     } catch (error) {
-      logger?.warn({ buildId, errorMessage: (error as Error).message }, "could not re-add job");
+      logger?.warn({ buildId, ...errorFields(error) }, "could not re-add job");
     }
   }
   return requeued;
@@ -77,7 +77,7 @@ export async function runMaintenance(deps: {
       deps.logger.warn({ buildId: build.id, stage: build.stage }, "build reaped: worker lost");
     }
   } catch (error) {
-    deps.logger.error({ errorMessage: (error as Error).message }, "reaper failed");
+    deps.logger.error(errorFields(error), "reaper failed");
   }
   try {
     const requeued = await reconcileQueuedBuilds(deps.db, deps.queue, deps.logger);
@@ -85,7 +85,7 @@ export async function runMaintenance(deps: {
       deps.logger.warn({ requeued }, "re-added jobs for builds left in queued");
     }
   } catch (error) {
-    deps.logger.error({ errorMessage: (error as Error).message }, "reconciler failed");
+    deps.logger.error(errorFields(error), "reconciler failed");
   }
 }
 

@@ -1,4 +1,4 @@
-import { apps, builds, type Database } from "@liman/db";
+import { apps, builds, safeError, type Database } from "@liman/db";
 import {
   BUILD_CANCEL_TTL_SECONDS,
   WORKER_CANCELLABLE_BUILD_STATUSES,
@@ -24,7 +24,6 @@ import {
   type LogStreamTiming,
 } from "../logs/stream.js";
 import { requireAuth } from "../middleware/session.js";
-import { safeError } from "../safe-error.js";
 import { ownedApp } from "./apps.js";
 import { currentUserId, sendError, sendValidation } from "./helpers.js";
 

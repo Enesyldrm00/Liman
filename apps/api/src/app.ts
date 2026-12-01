@@ -1,8 +1,8 @@
+import { safeError } from "@liman/db";
 import type { ApiError } from "@liman/shared";
 import express, { type ErrorRequestHandler, type Express } from "express";
 import type { Logger } from "pino";
 import { requestLogger } from "./middleware/request-logger.js";
-import { safeError } from "./safe-error.js";
 
 export interface AppDeps {
   logger: Logger;

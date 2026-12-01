@@ -174,10 +174,20 @@ describe("build log writer", () => {
     const { published, publisher } = recordingPublisher(build.id);
     // A build ID without a row: the foreign key rejects the insert.
     const missing = "00000000-0000-4000-8000-000000000000";
-    const writer = logs(publisher, { batchSize: 1 }).open(missing);
-    writer.log("stdout", "lost");
+    const logged: string[] = [];
+    const writer = createBuildLogs({
+      db: testDb.client.db,
+      publisher,
+      logger: pino({ level: "warn" }, { write: (chunk: string) => logged.push(chunk) }),
+      batchSize: 1,
+    }).open(missing);
+    writer.log("stdout", "lost line with build output");
     await writer.close();
     expect(published).toEqual([]);
+    // The failed query's parameters are the lines: only the Postgres error code is logged.
+    expect(logged.join("")).toContain("could not store build log lines");
+    expect(logged.join("")).toContain("23503");
+    expect(logged.join("")).not.toContain("lost line with build output");
 
     const ok = logs(publisher, { batchSize: 1 }).open(build.id);
     ok.log("stdout", "kept");

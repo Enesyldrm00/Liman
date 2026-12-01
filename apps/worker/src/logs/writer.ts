@@ -1,4 +1,4 @@
-import { buildLogs as buildLogsTable, builds, type Database } from "@liman/db";
+import { buildLogs as buildLogsTable, builds, errorFields, type Database } from "@liman/db";
 import {
   MAX_LOG_LINES_PER_BUILD,
   buildLogChannel,
@@ -83,7 +83,7 @@ export function createBuildLogs(options: BuildLogOptions): BuildLogs {
           await publisher.publish(channel, JSON.stringify(message));
         } catch (error) {
           // Live readers miss these lines until their next catch-up read; the table has them.
-          log.warn({ errorMessage: (error as Error).message }, "could not publish build log");
+          log.warn(errorFields(error), "could not publish build log");
         }
       };
 
@@ -100,8 +100,10 @@ export function createBuildLogs(options: BuildLogOptions): BuildLogs {
           );
         } catch (error) {
           // Not published either: a line that is not in the table would vanish on reload.
+          // errorFields: the query's parameters are the lines themselves; they must not end
+          // up in the worker's own log.
           log.warn(
-            { errorMessage: (error as Error).message, lines: batch.length },
+            { ...errorFields(error), lines: batch.length },
             "could not store build log lines",
           );
           return;
@@ -162,7 +164,7 @@ export function createBuildLogs(options: BuildLogOptions): BuildLogs {
               await publish({ type: "end", status: row.status });
             }
           } catch (error) {
-            log.warn({ errorMessage: (error as Error).message }, "could not publish build end");
+            log.warn(errorFields(error), "could not publish build end");
           }
         },
       };
