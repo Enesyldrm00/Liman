@@ -1,4 +1,4 @@
-import { apps, builds, safeError, type Database } from "@liman/db";
+import { apps, builds, safeError, sessions, type Database } from "@liman/db";
 import {
   BUILD_CANCEL_TTL_SECONDS,
   WORKER_CANCELLABLE_BUILD_STATUSES,
@@ -13,7 +13,7 @@ import {
   type BuildStatus,
   type LogPage,
 } from "@liman/shared";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, gt, sql } from "drizzle-orm";
 import { Router, type Request, type Response } from "express";
 import type { Redis } from "ioredis";
 import type { Logger } from "pino";
@@ -39,7 +39,15 @@ export interface BuildRouteDeps {
   logStreamTiming?: LogStreamTiming;
   /** Aborted on API shutdown; open log streams end so server.close() can finish. */
   shutdown?: AbortSignal;
+  /** Open log streams per user and API process; one more gets a 429. */
+  maxStreamsPerUser?: number;
 }
+
+/**
+ * A person needs one stream per open build page; 20 is plenty. It bounds what one account
+ * (or a page on a sibling subdomain riding its cookie) can keep open.
+ */
+export const MAX_STREAMS_PER_USER = 20;
 
 export const BUILD_PAGE_SIZE = 20;
 
@@ -147,6 +155,9 @@ export async function cancelBuild(
 export function buildsRouter(deps: BuildRouteDeps): Router {
   const { db, redis, logHub } = deps;
   const timing = deps.logStreamTiming ?? DEFAULT_LOG_STREAM_TIMING;
+  const maxStreams = deps.maxStreamsPerUser ?? MAX_STREAMS_PER_USER;
+  /** Open log streams per user ID, in this process. */
+  const openStreams = new Map<string, number>();
   const router = Router();
 
   router.use("/builds", requireAuth);
@@ -214,6 +225,19 @@ export function buildsRouter(deps: BuildRouteDeps): Router {
       sendValidation(res, "Invalid Last-Event-ID or after_seq");
       return;
     }
+    const userId = currentUserId(req);
+    const open = openStreams.get(userId) ?? 0;
+    if (open >= maxStreams) {
+      sendError(res, 429, "rate_limited", "Too many open log streams; close some build pages");
+      return;
+    }
+    openStreams.set(userId, open + 1);
+    res.once("close", () => {
+      const left = (openStreams.get(userId) ?? 1) - 1;
+      if (left > 0) openStreams.set(userId, left);
+      else openStreams.delete(userId);
+    });
+    const sessionId = req.auth?.sessionId;
     await streamBuildLogs(res, {
       db,
       hub: logHub,
@@ -222,6 +246,16 @@ export function buildsRouter(deps: BuildRouteDeps): Router {
       buildId: build.id,
       afterSeq: resume?.data ?? query.data.after_seq,
       ...(deps.shutdown ? { shutdown: deps.shutdown } : {}),
+      // Signing out deletes the session row; expiry is checked here too. The allow list
+      // only changes with a restart, which ends every stream anyway.
+      stillAuthorized: async () => {
+        if (!sessionId) return false;
+        const [row] = await db
+          .select({ id: sessions.id })
+          .from(sessions)
+          .where(and(eq(sessions.id, sessionId), gt(sessions.expiresAt, sql`now()`)));
+        return row !== undefined;
+      },
     });
   });
 

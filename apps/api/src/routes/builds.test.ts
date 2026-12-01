@@ -17,6 +17,7 @@ import {
   createEnvCipher,
   githubInstallations,
   runMigrations,
+  sessions,
   users,
   type DbClient,
 } from "@liman/db";
@@ -122,7 +123,7 @@ const TIMING: LogStreamTiming = {
   writeTimeoutMs: 5_000,
 };
 
-function makeApp(logHub: LogHub = hub, shutdown?: AbortSignal) {
+function makeApp(logHub: LogHub = hub, shutdown?: AbortSignal, maxStreamsPerUser?: number) {
   return createApp({
     logger: createLogger({ logLevel: "silent" }),
     registerRoutes: apiRoutes({
@@ -137,13 +138,18 @@ function makeApp(logHub: LogHub = hub, shutdown?: AbortSignal) {
       logHub,
       logStreamTiming: TIMING,
       ...(shutdown ? { shutdown } : {}),
+      ...(maxStreamsPerUser ? { maxStreamsPerUser } : {}),
     }),
   });
 }
 
 /** A listening server for SSE, closed after the test. */
-async function listen(logHub: LogHub = hub, shutdown?: AbortSignal): Promise<string> {
-  const server = makeApp(logHub, shutdown).listen(0);
+async function listen(
+  logHub: LogHub = hub,
+  shutdown?: AbortSignal,
+  maxStreamsPerUser?: number,
+): Promise<string> {
+  const server = makeApp(logHub, shutdown, maxStreamsPerUser).listen(0);
   servers.push(server);
   await new Promise((resolve) => server.once("listening", resolve));
   return `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
@@ -702,6 +708,45 @@ describe("GET /api/builds/:id/logs/stream", () => {
     shutdown.abort();
     await stream.finished;
     expect(stream.end()).toBeUndefined();
+  });
+
+  it("ends the stream once the session is gone (sign-out, revocation)", async () => {
+    const { owner, app } = await setup();
+    const build = await addBuild(app.id);
+    const stream = await openStream(
+      await listen(),
+      `/api/builds/${build.id}/logs/stream`,
+      owner.cookie,
+    );
+    await expect.poll(() => stream.comments()).toBeGreaterThanOrEqual(1);
+    await dbClient.db.delete(sessions).where(eq(sessions.userId, owner.user.id));
+    await stream.finished;
+    expect(stream.end()).toBeUndefined();
+  });
+
+  it("limits open streams per user", async () => {
+    const { owner, other, app } = await setup();
+    const build = await addBuild(app.id);
+    const base = await listen(hub, undefined, 2);
+    const path = `/api/builds/${build.id}/logs/stream`;
+    const a = await openStream(base, path, owner.cookie);
+    const b = await openStream(base, path, owner.cookie);
+    const third = await fetch(`${base}${path}`, { headers: { Cookie: owner.cookie } });
+    expect(third.status).toBe(429);
+    expect(apiErrorSchema.parse(await third.json()).error.code).toBe("rate_limited");
+    // Another user is not affected (here a 403: not their build, but not a 429).
+    const elsewhere = await fetch(`${base}${path}`, { headers: { Cookie: other.cookie } });
+    expect(elsewhere.status).toBe(403);
+    // A closed stream frees its place.
+    a.close();
+    await expect
+      .poll(async () => {
+        const next = await openStream(base, path, owner.cookie);
+        next.close();
+        return next.response.status;
+      })
+      .toBe(200);
+    b.close();
   });
 
   it("does not fall back to polling when the hub is already closed", async () => {

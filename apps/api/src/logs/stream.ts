@@ -79,11 +79,16 @@ export interface StreamOptions {
   afterSeq: number;
   /** Aborted when the API shuts down: the stream ends and the browser reconnects. */
   shutdown?: AbortSignal;
+  /**
+   * Checked on every heartbeat: false ends the stream (signed out, session revoked or
+   * expired). The browser's reconnect then gets a 401.
+   */
+  stillAuthorized?: () => Promise<boolean>;
 }
 
 /** Serves one SSE client until the build ends, the client goes away or the API stops. */
 export async function streamBuildLogs(res: Response, options: StreamOptions): Promise<void> {
-  const { db, hub, timing, buildId, logger, shutdown } = options;
+  const { db, hub, timing, buildId, logger, shutdown, stillAuthorized } = options;
   let lastSeq = options.afterSeq;
   let done = false;
   // `done` changes in callbacks; read through this so the checks after an await are kept.
@@ -290,6 +295,11 @@ export async function streamBuildLogs(res: Response, options: StreamOptions): Pr
       if (ticking) return;
       ticking = true;
       void serial(async () => {
+        if (stillAuthorized && !(await stillAuthorized())) {
+          logger.info({ buildId }, "session ended, closing log stream");
+          finish();
+          return;
+        }
         await write(": heartbeat\n\n");
         await catchUp();
         await checkFinal();
