@@ -28,6 +28,7 @@ const validEnv = {
   GITHUB_APP_ID: "123456",
   GITHUB_APP_PRIVATE_KEY_PATH: keyPath,
   REGISTRY_HOST: "localhost:5000",
+  LIMAN_BASE_DOMAIN: "localhost",
 };
 
 describe("loadConfig", () => {
@@ -44,6 +45,14 @@ describe("loadConfig", () => {
       buildTimeoutSeconds: 600,
       builder: "docker",
       deployer: "docker",
+      deploy: {
+        baseDomain: "localhost",
+        healthTimeoutSeconds: 60,
+        traefikDynamicDir: "/traefik/dynamic",
+        traefikApiUrl: "http://traefik:8080",
+        memoryMb: 256,
+        cpus: 0.5,
+      },
     });
     expect(github.appId).toBe(123456);
     expect(encryptionKey.symmetricKeySize).toBe(32);
@@ -66,6 +75,37 @@ describe("loadConfig", () => {
     });
   });
 
+  it("reads the deploy settings", () => {
+    const config = loadConfig({
+      ...validEnv,
+      LIMAN_BASE_DOMAIN: "apps.example.com",
+      DEPLOY_HEALTH_TIMEOUT_SECONDS: "90",
+      TRAEFIK_DYNAMIC_DIR: "/srv/traefik/dynamic",
+      TRAEFIK_API_URL: "http://traefik:8081",
+      APP_DEFAULT_MEMORY_MB: "512",
+      APP_DEFAULT_CPUS: "1.25",
+    });
+    expect(config.deploy).toEqual({
+      baseDomain: "apps.example.com",
+      healthTimeoutSeconds: 90,
+      traefikDynamicDir: "/srv/traefik/dynamic",
+      traefikApiUrl: "http://traefik:8081",
+      memoryMb: 512,
+      cpus: 1.25,
+    });
+  });
+
+  it.each([
+    ["APP_DEFAULT_CPUS", "1e3"],
+    ["APP_DEFAULT_CPUS", "0"],
+    ["APP_DEFAULT_MEMORY_MB", "8"],
+    ["TRAEFIK_DYNAMIC_DIR", "traefik/dynamic"],
+    ["LIMAN_BASE_DOMAIN", "http://example.com"],
+    ["DEPLOY_HEALTH_TIMEOUT_SECONDS", "5"],
+  ])("rejects %s=%s", (name, value) => {
+    expect(() => loadConfig({ ...validEnv, [name]: value })).toThrow(EnvValidationError);
+  });
+
   it.each([
     "NODE_ENV",
     "DATABASE_URL",
@@ -74,6 +114,7 @@ describe("loadConfig", () => {
     "GITHUB_APP_ID",
     "GITHUB_APP_PRIVATE_KEY_PATH",
     "REGISTRY_HOST",
+    "LIMAN_BASE_DOMAIN",
   ])("fails when %s is missing", (name) => {
     const env = Object.fromEntries(Object.entries(validEnv).filter(([key]) => key !== name));
     expect(() => loadConfig(env)).toThrow(new RegExp(`${name}: Required`));

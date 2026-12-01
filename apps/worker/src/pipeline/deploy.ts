@@ -1,4 +1,5 @@
-import type { Database, DbClient, EnvCipher } from "@liman/db";
+import { errorFields, type Database, type DbClient, type EnvCipher } from "@liman/db";
+import type { Logger } from "pino";
 import type { Deployer } from "../deployers/deployer.js";
 import type { LineSink } from "../logs/lines.js";
 import { acquireAppLock } from "./deploy-lock.js";
@@ -18,6 +19,7 @@ export interface DeployStepDeps {
   pool: DbClient["pool"];
   deployer: Deployer;
   envCipher: EnvCipher;
+  logger: Logger;
 }
 
 /** The `pending` deployment to carry out. */
@@ -74,12 +76,57 @@ export async function runDeployStep(
     const env = await loadEnv(deps.db, deps.envCipher, target.appId);
     hooks.addSecrets(Object.values(env));
 
-    await deps.deployer.deploy(
-      { ...target, port: app.port, healthPath: app.healthPath },
+    const switched = await deps.deployer.deploy(
+      {
+        ...target,
+        subdomain: app.subdomain,
+        port: app.port,
+        healthPath: app.healthPath,
+        env,
+      },
       { signal: hooks.signal, log: hooks.log },
     );
-    return (await hooks.finish()) ? "deployed" : "lost";
+    // The new version is serving; the old one still runs. The database decides which one
+    // stays (ROADMAP section 8): only after the transaction is the old one stopped.
+    let recorded: boolean;
+    try {
+      recorded = await hooks.finish();
+    } catch (error) {
+      await revert(deps, target, switched);
+      throw error;
+    }
+    if (!recorded) {
+      await revert(deps, target, switched);
+      return "lost";
+    }
+    try {
+      await switched.retireOld();
+    } catch (error) {
+      // The new version is live and recorded; a leftover old container is removed by the
+      // next deploy or the startup reconcile.
+      deps.logger.warn(
+        { appId: target.appId, ...errorFields(error) },
+        "could not retire the old version",
+      );
+    }
+    return "deployed";
   } finally {
     await lock.release();
+  }
+}
+
+async function revert(
+  deps: DeployStepDeps,
+  target: DeployTarget,
+  switched: { revert(): Promise<void> },
+): Promise<void> {
+  try {
+    await switched.revert();
+  } catch (error) {
+    // What runs no longer matches the database; the startup reconcile puts it right.
+    deps.logger.error(
+      { appId: target.appId, deploymentId: target.deploymentId, ...errorFields(error) },
+      "could not revert a deploy the database did not record",
+    );
   }
 }

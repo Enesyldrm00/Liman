@@ -8,8 +8,8 @@ import { asc, eq } from "drizzle-orm";
 import { pino } from "pino";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Builder } from "../builders/builder.js";
+import type { Deployer } from "../deployers/deployer.js";
 import { createFakeBuilder } from "../builders/fake.js";
-import { DOCKER_DEPLOYER_PENDING_MESSAGE, createDockerDeployer } from "../deployers/docker.js";
 import { createFakeDeployer } from "../deployers/fake.js";
 import { createBuildLogs } from "../logs/writer.js";
 import { LOCK_WAIT_MESSAGE, STALE_MESSAGE } from "./deploy.js";
@@ -52,7 +52,7 @@ afterAll(async () => {
 beforeEach(async () => {
   await truncateAll(testDb.client);
   fakeBuilder.set({});
-  fakeDeployer.set({});
+  fakeDeployer.reset();
   flags.clear();
 });
 
@@ -422,23 +422,67 @@ describe("failures", () => {
     });
   });
 
-  it("fails in deploying with a clear message until the Docker deployer exists (1.5)", async () => {
+  it("keeps the old version serving when the new one fails its health check", async () => {
     const { app } = await seedApp(testDb.client);
-    const build = await seedBuild(testDb.client, app.id);
-    expect(await runBuild(deps({ deployer: createDockerDeployer() }), build.id, never())).toBe(
-      "failed",
-    );
-    const row = await getBuild(testDb.client, build.id);
-    expect(row).toMatchObject({
-      status: "failed",
-      failedStage: "deploying",
-      errorMessage: DOCKER_DEPLOYER_PENDING_MESSAGE,
+    const first = await seedBuild(testDb.client, app.id, {
+      commitSha: "1".repeat(40),
+      secondsAgo: 5,
     });
-    // The image is pushed and recorded, ready for a deploy later.
-    expect(row.imageRef).toContain("@sha256:");
-    expect(await deploymentsOf(testDb.client, app.id)).toEqual([
-      expect.objectContaining({ status: "failed" }),
-    ]);
+    await runBuild(deps(), first.id, never());
+    const [live] = await deploymentsOf(testDb.client, app.id);
+
+    const second = await seedBuild(testDb.client, app.id, { commitSha: "2".repeat(40) });
+    fakeDeployer.set({ failWith: "Health check failed" });
+    expect(await runBuild(deps(), second.id, never())).toBe("failed");
+
+    expect(fakeDeployer.serving.get(app.id)).toBe(live?.id);
+    expect([...fakeDeployer.containers.keys()]).toEqual([live?.id]);
+  });
+
+  it("sends traffic back when the database no longer takes the new deployment", async () => {
+    const { app } = await seedApp(testDb.client);
+    const first = await seedBuild(testDb.client, app.id, {
+      commitSha: "1".repeat(40),
+      secondsAgo: 5,
+    });
+    await runBuild(deps(), first.id, never());
+    const [live] = await deploymentsOf(testDb.client, app.id);
+
+    const second = await seedBuild(testDb.client, app.id, { commitSha: "2".repeat(40) });
+    // The build is taken away (as by the reaper) while the new version comes up, and the
+    // slow heartbeat has not noticed yet: only the final transaction sees it.
+    const racing: Deployer = {
+      ...fakeDeployer.deployer,
+      async deploy(spec, hooks) {
+        await testDb.client.db
+          .update(builds)
+          .set({ status: "failed", failedStage: "deploying", errorMessage: "worker lost" })
+          .where(eq(builds.id, second.id));
+        return fakeDeployer.deployer.deploy(spec, hooks);
+      },
+    };
+    expect(
+      await runBuild(deps({ deployer: racing, timing: SLOW_HEARTBEAT }), second.id, never()),
+    ).toBe("lost");
+    expect(fakeDeployer.reverted).toHaveLength(1);
+    expect(fakeDeployer.serving.get(app.id)).toBe(live?.id);
+    expect([...fakeDeployer.containers.keys()]).toEqual([live?.id]);
+  });
+
+  it("stops the old version only after the new deployment is recorded", async () => {
+    const { app } = await seedApp(testDb.client);
+    const first = await seedBuild(testDb.client, app.id, {
+      commitSha: "1".repeat(40),
+      secondsAgo: 5,
+    });
+    await runBuild(deps(), first.id, never());
+    const second = await seedBuild(testDb.client, app.id, { commitSha: "2".repeat(40) });
+    await runBuild(deps(), second.id, never());
+
+    const rows = await deploymentsOf(testDb.client, app.id);
+    const active = rows.find((row) => row.status === "active");
+    expect(fakeDeployer.serving.get(app.id)).toBe(active?.id);
+    expect([...fakeDeployer.containers.keys()]).toEqual([active?.id]);
   });
 });
 

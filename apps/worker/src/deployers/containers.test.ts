@@ -8,6 +8,7 @@ import {
   deploymentHost,
   ensureImage,
   inspectContainer,
+  keepRunning,
   listAppContainers,
   startAppContainer,
   type AppContainerSpec,
@@ -65,11 +66,23 @@ describe("container settings (ROADMAP 1.5)", () => {
     ]);
   });
 
+  it("switches to unless-stopped once healthy (keepRunning)", async () => {
+    const { api, calls } = scripted(() => ({ status: 200, body: Buffer.from("{}") }));
+    await keepRunning(api, "c");
+    expect(calls).toEqual([
+      {
+        method: "POST",
+        path: "/containers/c/update",
+        body: { RestartPolicy: { Name: "unless-stopped" } },
+      },
+    ]);
+  });
+
   it("applies the limits: 256 MB without swap, half a CPU, 256 pids, not privileged", () => {
     const host = containerConfig(spec).HostConfig;
     expect(host).toMatchObject({
       NetworkMode: "liman-apps",
-      RestartPolicy: { Name: "unless-stopped" },
+      RestartPolicy: { Name: "no" },
       Memory: 256 * 1024 * 1024,
       MemorySwap: 256 * 1024 * 1024,
       NanoCpus: 500_000_000,

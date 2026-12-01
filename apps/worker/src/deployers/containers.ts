@@ -56,7 +56,10 @@ export function containerConfig(spec: AppContainerSpec) {
     },
     HostConfig: {
       NetworkMode: spec.network,
-      RestartPolicy: { Name: "unless-stopped" },
+      // Not restarted while it is being health-checked: a crash then leaves the container
+      // exited with its real exit code and its log once. `keepRunning` switches to
+      // `unless-stopped` (ROADMAP 1.5) once the version is healthy.
+      RestartPolicy: { Name: "no" },
       Memory: memory,
       // Equal to Memory: no swap on top of the limit.
       MemorySwap: memory,
@@ -126,6 +129,13 @@ export async function startAppContainer(api: DockerApi, spec: AppContainerSpec):
   }
   await dockerCall(api, "POST", `/containers/${name}/start`, { ok: [304] });
   return name;
+}
+
+/** ROADMAP 1.5: a healthy version restarts with the daemon and after crashes. */
+export async function keepRunning(api: DockerApi, name: string): Promise<void> {
+  await dockerCall(api, "POST", `/containers/${name}/update`, {
+    body: { RestartPolicy: { Name: "unless-stopped" } },
+  });
 }
 
 export interface ContainerState {

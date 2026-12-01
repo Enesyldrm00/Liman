@@ -76,7 +76,7 @@ export async function waitHealthy(options: HealthCheckOptions): Promise<HealthRe
   const probe = options.probe ?? fetchProbe;
   const deadline = Date.now() + options.timeoutMs;
   let inARow = 0;
-  let last = "no probe ran";
+  let last: string;
 
   for (;;) {
     const state = await options.state();

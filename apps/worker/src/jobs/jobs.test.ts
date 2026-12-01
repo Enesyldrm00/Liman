@@ -65,7 +65,7 @@ beforeEach(async () => {
   await truncateAll(testDb.client);
   await redis.flushall();
   fakeBuilder.set({});
-  fakeDeployer.set({});
+  fakeDeployer.reset();
 });
 
 function pipeline(): PipelineDeps {

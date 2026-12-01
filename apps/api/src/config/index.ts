@@ -1,6 +1,7 @@
 import { encryptionKeySchema } from "@liman/db";
 import { privateKeyFileSchema } from "@liman/github";
 import {
+  baseDomainSchema,
   githubIdListSchema,
   intSchema,
   logLevelSchema,
@@ -15,14 +16,6 @@ import { z } from "zod";
 
 /** GitHub App slugs are lower-case letters, digits and dashes (e.g. `liman-dev-06`). */
 const appSlugSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,99}$/, "Must be a GitHub App slug");
-
-/** A bare DNS name such as `localhost` or `apps.example.com`; apps live at `<sub>.<this>`. */
-const baseDomainSchema = z
-  .string()
-  .regex(
-    /^(?=.{1,200}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/,
-    "Must be a lower-case domain name",
-  );
 
 // Variables the API needs (ROADMAP section 15). Settings join this schema in the
 // subsection that starts using them.

@@ -52,6 +52,16 @@ const builder = createDockerBuilder({
   logger,
 });
 
+const deployer = createDockerDeployer({
+  logger,
+  dynamicDir: config.deploy.traefikDynamicDir,
+  baseDomain: config.deploy.baseDomain,
+  traefikApiUrl: config.deploy.traefikApiUrl,
+  memoryMb: config.deploy.memoryMb,
+  cpus: config.deploy.cpus,
+  healthTimeoutMs: config.deploy.healthTimeoutSeconds * 1000,
+});
+
 const worker = startPipelineWorker({
   connection,
   concurrency: config.concurrency,
@@ -61,7 +71,7 @@ const worker = startPipelineWorker({
     pool: dbClient.pool,
     cancelFlags: createCancelFlags(redis),
     builder,
-    deployer: createDockerDeployer(),
+    deployer,
     logger,
     timing: { ...DEFAULT_TIMING, buildTimeoutMs: config.buildTimeoutSeconds * 1000 },
     envCipher: createEnvCipher(config.encryptionKey),
