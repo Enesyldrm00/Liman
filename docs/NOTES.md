@@ -74,6 +74,46 @@ Faz özetleri ve mülakat hazırlığı. Alt bölüm notları önce "Taslak notl
   - Windows'ta süreç grubu yok, ağaç `taskkill /T` ile öldürülüyor. Süreç grubu ve symlink testleri yalnızca Linux'ta (CI) koşuyor.
   - Postgres parolası yalnızca volume ilk oluşturulurken uygulanıyor; değiştirmek için `ALTER USER` gerekiyor (README).
 
+### 1.4 Canlı log
+
+- **Worker:**
+  - Her satıra build içinde artan bir `seq` veriliyor. Satırlar 250 ms'de bir ya da 100 satırda bir `build_logs`'a toplu yazılıyor, **ancak yazıldıktan sonra** `liman:build:<id>:logs` kanalına yayınlanıyor. Yazma başarısız olursa yayın da yapılmıyor (ADR-0007).
+  - Build başına 20.000 satır sınırı var. NUL karakteri temizleniyor, çünkü Postgres `text` alanı onu kabul etmiyor ve bütün batch düşüyordu.
+  - Build son durumuna geçince ve son satırlar yazılınca `end` yayınlanıyor. Log yazıcısı `runBuild`'de claim'den hemen sonra açılıyor ve `finally` içinde kapanıyor, böylece her yolda `end` gidiyor.
+- **Maskeleme:**
+  - Worker artık `LIMAN_ENCRYPTION_KEY`'i alıyor ve uygulamanın env değerlerini çözüp maskeliyor. Değerler builder'a ve git'e de veriliyor, yani uzun satır kesilmeden önce maskeleniyor.
+  - Çok satırlı bir değerin (PEM anahtarı gibi) her satırı ayrıca maskeleniyor.
+  - Webhook sırrı worker'a bilerek verilmiyor; bu Bölüm 11'den bir sapma (ADR-0007, ROADMAP'e not düşüldü).
+- **API:**
+  - Süreç başına tek Redis abone bağlantısı var ("hub"); bir build'in istemcileri tek kanal aboneliğini paylaşıyor.
+  - SSE ucunun sırası: abone ol → tablodan `Last-Event-ID`/`after_seq` sonrasını oku → bekleyen mesajları `seq` ile ayıklayarak gönder → canlı akış.
+  - 15 saniyelik heartbeat aynı zamanda bir yetişme turu: kayıp yayınları tablodan okuyor, `end` gelmeden biten build'i (API'nin iptal ettiği ya da reaper'ın düşürdüğü) bitişinden 5 sn sonra kapatıyor, oturum silindiyse akışı kesiyor.
+  - Redis yoksa tablo 2 sn'de bir okunuyor.
+  - Diğer uçlar: build listesi, detay, sayfalı log ve iptal. İptal kuyruktaki build için 200, çalışan build için bayrakla 202, `deploying` ve bitmiş build için 409 dönüyor.
+- **Panel:**
+  - Uygulama sayfasında build listesi var; `/builds/:id` sayfasında EventSource ile canlı log akıyor.
+  - Satırlar 50 ms'lik paketlerle ekleniyor. stderr kırmızı, `system` satırları farklı stilde.
+  - Otomatik kaydırma kullanıcı yukarı kaydırınca duruyor. Bağlantı göstergesi ve iptal düğmesi var.
+- **Gerçek stack'te denendi:** Traefik arkasında `curl` ile bağlanıldı. Heartbeat geldi, reconciler build'i aldı, worker'ın satırı canlı aktı ve `end` ile akış kapandı. Deneme için açılan oturum ve build sonra silindi.
+- **İnceleme ve denetimin yakaladıkları:**
+  - `build_logs`'a yazma başarısız olunca Drizzle'ın hata mesajı satırların kendisini worker loguna döküyordu. `safeError` `@liman/db`'ye taşındı; worker artık yalnızca hata kodunu logluyor (`errorFields`).
+  - Çok satırlı env değerleri hiç maskelenmiyordu. Satır sonu olmayan bir çıktı zorla bölünürken 1024 karakterden uzun bir sır bölme noktasında yarım kalıyordu.
+  - API kapanırken yoklama modundaki akışlar kapanmıyor, `server.close()` asılı kalıyordu.
+  - Env okumasındaki bir DB hatası build'i 60 sn `cloning`'de bırakıyordu.
+  - Okumayan bir istemcide canlı mesajlar sınırsız birikiyordu. Artık istemci başına en fazla 10 mesaj tutuluyor, fazlası tablodan okunuyor; 30 sn okumayan istemcinin bağlantısı kesiliyor.
+  - Hub'da UNSUBSCRIBE geç gidip yeni istemcinin aboneliğini silebiliyordu.
+  - int4 dışı `after_seq` 500 dönüyordu.
+  - Senaryo 5 dalının testi yoktu.
+  - Enes'in onayıyla eklendi: çıkışta akışın kesilmesi ve kullanıcı başına 20 akış sınırı (aşılınca 429).
+- **Testler:** 4 istemci 400 satır yazılırken farklı anlarda bağlanıyor ve her biri 1–400'ü eksiksiz ve tekrarsız alıyor; `Last-Event-ID` ile devam ediliyor (Bölüm 14). `seq` ayıklaması kapatılınca iki SSE testi kırılıyor.
+- **Kırılgan noktalar:**
+  - Worker'ın DB'ye yazamadığı satırlar kalıcı olarak kayboluyor.
+  - 5 sn'lik pay bir tahmin.
+  - Çok satırlı değerin 8 karakterden kısa satırları ayrı maskelenmiyor.
+  - Akış sınırı süreç başına; Faz 2'de birden çok API kopyası olursa toplam sınır kopya sayısıyla çarpılır.
+  - Webhook'un iptal ettiği kuyruktaki build'in açık akışı ancak heartbeat ile (15–20 sn) kapanıyor. Park alanı önerisi: commit'ten sonra `end` yayınlamak.
+  - `EventSource` 401/404/429'da yeniden denemiyor; panel yalnızca "Disconnected" gösteriyor.
+
 ## Faz 0 — İskelet · `v0.1.0`
 
 Faz 0'ın sonunda Liman'da henüz build ya da deploy yok. Bu fazda bunların duracağı zemin kuruldu: monorepo, ortak paket, yerel compose ortamı, veritabanı şeması, yapılandırma ve loglama, GitHub App, giriş ve oturum, kurulumlar ve repo listesi, panel iskeleti, CI ve dokümantasyon. `pnpm stack:up` ile bütün servisler ayağa kalkıyor. GitHub ile giriş yapınca App kurulup panelde repolar listeleniyor. İzin listesinde olmayan bir hesap giremiyor. Bütün bunlar CI'da 372 testle kontrol ediliyor.
