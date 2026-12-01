@@ -508,6 +508,28 @@ describe("build log", () => {
     expect(messages.at(-1)).toEqual({ type: "end", status: "failed" });
   });
 
+  it("records any other error while reading the env right away, not via the reaper", async () => {
+    const { app } = await seedApp(testDb.client);
+    await addEnv(app.id, "SECRET", "value-123");
+    const build = await seedBuild(testDb.client, app.id);
+    const broken = {
+      ...testEnvCipher,
+      decrypt: () => {
+        throw new Error("unexpected");
+      },
+    };
+    const { store, messages } = recordedLogs();
+    expect(await runBuild(deps({ buildLogs: store, envCipher: broken }), build.id, never())).toBe(
+      "failed",
+    );
+    expect(await getBuild(testDb.client, build.id)).toMatchObject({
+      status: "failed",
+      failedStage: "cloning",
+      errorMessage: INTERNAL_ERROR_MESSAGE,
+    });
+    expect(messages.at(-1)).toEqual({ type: "end", status: "failed" });
+  });
+
   it("publishes end for a build cancelled because its app is being deleted", async () => {
     const { app } = await seedApp(testDb.client, { status: "deleting" });
     const build = await seedBuild(testDb.client, app.id);

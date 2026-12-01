@@ -18,6 +18,8 @@ export interface CloneOptions {
   readonly commitSha: string;
   readonly signal: AbortSignal;
   readonly log: LineSink;
+  /** More values to mask besides the token (the app's env values), before lines are cut. */
+  readonly maskSecrets?: readonly string[];
   /** Transports git may use (`GIT_ALLOW_PROTOCOL`). Production: https only. */
   readonly allowProtocols?: readonly string[];
   readonly git?: string;
@@ -70,7 +72,7 @@ export async function cloneCommit(options: CloneOptions): Promise<void> {
   }
   const git = options.git ?? "git";
   const { env, secrets } = gitEnv(options);
-  const mask = createMasker(secrets);
+  const mask = createMasker([...secrets, ...(options.maskSecrets ?? [])]);
   const tail = createTail(10);
 
   const run = async (args: string[], what: string) => {

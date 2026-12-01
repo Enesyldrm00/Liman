@@ -111,6 +111,7 @@ export function createDockerBuilder(options: DockerBuilderOptions): Builder {
         commitSha: spec.commitSha,
         signal: hooks.signal,
         log: hooks.log,
+        maskSecrets: spec.maskSecrets,
         ...(options.gitProtocols ? { allowProtocols: options.gitProtocols } : {}),
       });
     } finally {

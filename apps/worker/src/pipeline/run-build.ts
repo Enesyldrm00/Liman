@@ -1,4 +1,4 @@
-import { EnvDecryptError, type Database, type EnvCipher } from "@liman/db";
+import { EnvDecryptError, errorFields, type Database, type EnvCipher } from "@liman/db";
 import { WORKER_CANCELLABLE_BUILD_STATUSES } from "@liman/shared";
 import type { Logger } from "pino";
 import type { Builder } from "../builders/builder.js";
@@ -135,10 +135,12 @@ async function runClaimed(
   try {
     maskSecrets = await loadEnvSecrets(db, deps.envCipher, claimed.appId);
   } catch (error) {
-    if (!(error instanceof EnvDecryptError)) throw error;
-    buildLogger.error("could not decrypt the app's env values");
-    log("system", ENV_DECRYPT_MESSAGE);
-    return (await failBuild(db, buildId, "cloning", ENV_DECRYPT_MESSAGE)) ? "failed" : "lost";
+    // Recorded here, not left to the reaper: a database blip would otherwise keep the
+    // build in `cloning` for a minute and then blame a lost worker.
+    const message = error instanceof EnvDecryptError ? ENV_DECRYPT_MESSAGE : INTERNAL_ERROR_MESSAGE;
+    buildLogger.error(errorFields(error), "could not read the app's env values");
+    log("system", message);
+    return (await failBuild(db, buildId, "cloning", message)) ? "failed" : "lost";
   }
   writer.addSecrets(maskSecrets);
 
@@ -178,7 +180,7 @@ async function runClaimed(
         }
       })
       .catch((error: unknown) => {
-        buildLogger.warn({ errorMessage: (error as Error).message }, "heartbeat failed");
+        buildLogger.warn(errorFields(error), "heartbeat failed");
       });
   }, deps.timing.heartbeatMs);
 
@@ -309,10 +311,7 @@ async function runClaimed(
       done = await failBuild(db, buildId, stage, error.message);
       outcome = "failed";
     } else {
-      buildLogger.error(
-        { stage, errorName: (error as Error).name, errorMessage: (error as Error).message },
-        "build failed with an unexpected error",
-      );
+      buildLogger.error({ stage, ...errorFields(error) }, "build failed with an unexpected error");
       done = await failBuild(db, buildId, stage, INTERNAL_ERROR_MESSAGE);
       outcome = "failed";
     }
