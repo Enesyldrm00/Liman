@@ -71,6 +71,7 @@ beforeEach(async () => {
 function pipeline(): PipelineDeps {
   return {
     db: testDb.client.db,
+    pool: testDb.client.pool,
     cancelFlags: createCancelFlags(redis),
     builder: fakeBuilder.builder,
     deployer: fakeDeployer.deployer,

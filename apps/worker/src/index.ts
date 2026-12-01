@@ -58,6 +58,7 @@ const worker = startPipelineWorker({
   logger,
   pipeline: {
     db: dbClient.db,
+    pool: dbClient.pool,
     cancelFlags: createCancelFlags(redis),
     builder,
     deployer: createDockerDeployer(),

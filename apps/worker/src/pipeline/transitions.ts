@@ -167,23 +167,40 @@ export async function cancelBuild(
   return rows.length === 1;
 }
 
+export type StartDeployResult =
+  | { readonly kind: "started"; readonly deploymentId: string }
+  /** The app is being deleted; the build was not moved (the caller cancels it). */
+  | { readonly kind: "app_deleting" }
+  /** The build was no longer `pushing`; someone else owns it. */
+  | { readonly kind: "lost" };
+
 /**
  * `pushing → deploying` with the pushed image, and a `pending` deployment for it, in one
- * transaction. Returns the deployment ID, or null when the build was no longer `pushing`.
+ * transaction. Only while the app is `active`: the build of an app being deleted must not
+ * start a container (1.3 debt). The app can still be marked `deleting` right after this;
+ * the deploy checks again once it holds the app's deploy lock, which the cleanup job takes
+ * too, so a deploy and a cleanup of the same app never overlap.
  */
 export async function startDeploy(
   db: Database,
   build: Pick<ClaimedBuild, "id" | "appId">,
   imageRef: string,
-): Promise<string | null> {
+): Promise<StartDeployResult> {
   return db.transaction(async (tx) => {
+    const [app] = await tx
+      .select({ status: apps.status })
+      .from(apps)
+      .where(eq(apps.id, build.appId));
+    if (app?.status !== "active") {
+      return { kind: "app_deleting" };
+    }
     const moved = await tx
       .update(builds)
       .set({ status: "deploying", imageRef, heartbeatAt: sql`now()` })
       .where(and(eq(builds.id, build.id), eq(builds.status, "pushing")))
       .returning({ id: builds.id });
     if (moved.length === 0) {
-      return null;
+      return { kind: "lost" };
     }
     const [deployment] = await tx
       .insert(deployments)
@@ -192,8 +209,88 @@ export async function startDeploy(
     if (!deployment) {
       throw new Error("deployment insert returned no row");
     }
-    return deployment.id;
+    return { kind: "started", deploymentId: deployment.id };
   });
+}
+
+/**
+ * `deploying → cancelled` for a deploy that was not carried out: a newer version is live
+ * (scenario 4) or the app is being deleted. Its pending deployment fails with the same
+ * message, in the same transaction. False when the build was no longer `deploying`.
+ */
+export async function skipBuildDeploy(
+  db: Database,
+  buildId: string,
+  message: string,
+): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    const rows = await tx
+      .update(builds)
+      .set({ status: "cancelled", errorMessage: cut(message), finishedAt: sql`now()` })
+      .where(and(eq(builds.id, buildId), eq(builds.status, "deploying")))
+      .returning({ id: builds.id });
+    if (rows.length === 0) {
+      return false;
+    }
+    await tx
+      .update(deployments)
+      .set({ status: "failed", errorMessage: cut(message), finishedAt: sql`now()` })
+      .where(and(eq(deployments.buildId, buildId), eq(deployments.status, "pending")));
+    return true;
+  });
+}
+
+/**
+ * Staleness check (ROADMAP section 8, scenario 4), run while holding the app's deploy lock.
+ * Every deployment has an "intent time": for a build, when the build was queued (the push
+ * it came from); for a rollback or redeploy, when the user asked for it. A pending
+ * deployment is stale when the active one has a later intent time: a newer push, or a
+ * rollback the user asked for after this build was queued, is already live and must not be
+ * replaced by an older intent. A redeploy is also stale once a different build is live:
+ * it was meant to restart the version that was live when the user asked.
+ */
+export async function isDeployStale(db: Database, deploymentId: string): Promise<boolean> {
+  const result = await db.execute<{ stale: boolean }>(sql`
+    select exists (
+      select 1
+      from deployments t
+      join builds tb on tb.id = t.build_id
+      join deployments a on a.app_id = t.app_id and a.status = 'active'
+      join builds ab on ab.id = a.build_id
+      where t.id = ${deploymentId}
+        and (
+          (case when a.kind = 'build' then ab.queued_at else a.created_at end)
+            > (case when t.kind = 'build' then tb.queued_at else t.created_at end)
+          or (t.kind = 'redeploy' and a.build_id <> t.build_id)
+        )
+    ) as stale
+  `);
+  return result.rows[0]?.stale === true;
+}
+
+/** What a deploy needs to know about the app, read while holding its deploy lock. */
+export interface DeployApp {
+  readonly status: "active" | "deleting";
+  readonly subdomain: string;
+  readonly port: number;
+  readonly healthPath: string;
+}
+
+/**
+ * The app as it is now. Port and health path can change (PATCH) while a build runs; the
+ * deploy uses the current values. Null when the app row is gone.
+ */
+export async function readDeployApp(db: Database, appId: string): Promise<DeployApp | null> {
+  const [row] = await db
+    .select({
+      status: apps.status,
+      subdomain: apps.subdomain,
+      port: apps.port,
+      healthPath: apps.healthPath,
+    })
+    .from(apps)
+    .where(eq(apps.id, appId));
+  return row ?? null;
 }
 
 /**

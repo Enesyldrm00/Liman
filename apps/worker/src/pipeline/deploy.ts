@@ -1,0 +1,85 @@
+import type { Database, DbClient, EnvCipher } from "@liman/db";
+import type { Deployer } from "../deployers/deployer.js";
+import type { LineSink } from "../logs/lines.js";
+import { acquireAppLock } from "./deploy-lock.js";
+import { loadEnv } from "./env-secrets.js";
+import { isDeployStale, readDeployApp } from "./transitions.js";
+
+// The deploy step shared by builds and by rollback/redeploy jobs (ROADMAP 1.5, section 8):
+// take the app's deploy lock, look at the app and at what is live now, then let the
+// Deployer start the new version and record the result while still holding the lock.
+
+export const LOCK_WAIT_MESSAGE = "Waiting for another deploy of this app to finish";
+export const STALE_MESSAGE = "Skipped: a newer version of this app is already live";
+
+export interface DeployStepDeps {
+  db: Database;
+  /** For the advisory lock, which needs one connection for its whole duration. */
+  pool: DbClient["pool"];
+  deployer: Deployer;
+  envCipher: EnvCipher;
+}
+
+/** The `pending` deployment to carry out. */
+export interface DeployTarget {
+  readonly appId: string;
+  readonly buildId: string;
+  readonly deploymentId: string;
+  readonly imageRef: string;
+}
+
+export interface DeployStepHooks {
+  /** Shutdown (and, for builds, losing the build to the reaper) stops the wait and the deploy. */
+  readonly signal: AbortSignal;
+  readonly log: LineSink;
+  /** The env values, decrypted for the container; the caller masks them in its log. */
+  addSecrets(values: readonly string[]): void;
+  /**
+   * Records the new deployment as `active` (one transaction, ROADMAP section 8). False when
+   * the row was changed by someone else meanwhile.
+   */
+  finish(): Promise<boolean>;
+}
+
+export type DeployStepResult =
+  | "deployed"
+  /** A newer intent is live (scenario 4); nothing was started. */
+  | "stale"
+  /** The app is being deleted, or is gone; nothing was started. */
+  | "app_deleting"
+  /** `finish` found the rows changed by someone else. */
+  | "lost";
+
+/**
+ * Runs one deploy under the app's deploy lock. A deployer failure (`StepError`, e.g. the
+ * health check) and an abort propagate to the caller, which records them; the lock is
+ * released on every path.
+ */
+export async function runDeployStep(
+  deps: DeployStepDeps,
+  target: DeployTarget,
+  hooks: DeployStepHooks,
+): Promise<DeployStepResult> {
+  const lock = await acquireAppLock(deps.pool, target.appId, {
+    signal: hooks.signal,
+    onWait: () => {
+      hooks.log("system", LOCK_WAIT_MESSAGE);
+    },
+  });
+  try {
+    const app = await readDeployApp(deps.db, target.appId);
+    if (app?.status !== "active") return "app_deleting";
+    if (await isDeployStale(deps.db, target.deploymentId)) return "stale";
+
+    const env = await loadEnv(deps.db, deps.envCipher, target.appId);
+    hooks.addSecrets(Object.values(env));
+
+    await deps.deployer.deploy(
+      { ...target, port: app.port, healthPath: app.healthPath },
+      { signal: hooks.signal, log: hooks.log },
+    );
+    return (await hooks.finish()) ? "deployed" : "lost";
+  } finally {
+    await lock.release();
+  }
+}
