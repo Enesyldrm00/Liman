@@ -1,7 +1,6 @@
-import { parseEncryptionKey } from "@liman/db";
+import { encryptionKeySchema } from "@liman/db";
 import { privateKeyFileSchema } from "@liman/github";
 import {
-  base64KeySchema,
   githubIdListSchema,
   intSchema,
   logLevelSchema,
@@ -24,16 +23,6 @@ const baseDomainSchema = z
     /^(?=.{1,200}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/,
     "Must be a lower-case domain name",
   );
-
-/** AES-256 key for env values (ROADMAP section 7), parsed once at startup. */
-const encryptionKeySchema = base64KeySchema(32).transform((value, ctx): KeyObject => {
-  const key = parseEncryptionKey(value);
-  if (!key) {
-    ctx.addIssue({ code: "custom", message: "Must be base64 encoding exactly 32 bytes" });
-    return z.NEVER;
-  }
-  return key;
-});
 
 // Variables the API needs (ROADMAP section 15). Settings join this schema in the
 // subsection that starts using them.
