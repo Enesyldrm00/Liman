@@ -145,7 +145,27 @@ Dal: `feat/1.5-deploy`, issue #37. PR açılmadı.
 - `compose down` sırasında `liman-webhooks` ağı "Resource is still in use" dedi; muhtemelen `webhooks` profilindeki smee konteyneri tutuyor ve profilsiz `down` onu kapatmıyor. Kapatmak için `--profile webhooks down` gerekiyor.
 - smee üzerinden gelen 3 webhook 202 aldı; neden yok sayıldıkları henüz kontrol edilmedi (dal silme, eşleşen uygulama yok, `already_built` gibi nedenler olabilir; API logunda `reason` alanına bakılacak).
 
-**Yarın ilk adım:** Ağ sorununu çöz (ör. `docker build --network host` ya da Docker Desktop DNS ayarı, Alpine mirror'ını değiştirmek) → `docker compose --profile webhooks down` → `pnpm stack:up` → Traefik API erişimini üç yerden dene (worker, `liman-apps`, host) → 3 webhook'un 202 nedenine bak → panel kutucuğuna geç.
+**Ağ teşhisi (2026-12-01, yurt ağı):**
+- Kısa bir `node:26.12.1-alpine` konteynerinde DNS çalışıyor (`dl-cdn.alpinelinux.org` → Fastly). `apk update` çıktı vermeden 137 ile öldü.
+- `APKINDEX.tar.gz` (528 KB) indirme testi (`wget`, 60 sn sınır) yapıldı. Test betiği repoda değil, scratchpad'de duruyor:
+  - `https://dl-cdn…`: 60 sn'de yalnızca 442 KB indi ve kesildi; gzip "unexpected end of file" verdi. Bu, "format error" hatasının kaynağı.
+  - `http://dl-cdn…`: 27 sn sürdü, sağlam.
+  - `mirror.leaseweb.com` (HTTPS): 33 sn sürdü, sağlam.
+  - `ftp.halifax.rwth-aachen.de` (HTTPS): 58 sn sürdü, sağlam.
+- Gelen dosyalar bozuk değil: boyut doğru, gzip sağlam, araya proxy başlığı girmemiş. Sorun indirmelerin çok yavaş olması (~10–20 KB/s); yavaş indirme yarıda kesilince indeks yarım kalıyor. Kodla ya da mirror'la ilgili bir sorun değil, yurt ağının hızından kaynaklanıyor. Mirror değişikliği yalnızca teşhis içindi, commit'lenmedi.
+- Docker Desktop yeniden başlayınca stack **eski imajlarla** kalktı. Son Dockerfile değişiklikleri (`/traefik/dynamic` satırı) ve dalın son kodu imajlarda yok, `--build` gerekiyor. smee konteyneri de hâlâ çalışıyor ve `liman-webhooks` ağını tutuyor.
+
+**Yarınki sıra:**
+1. Farklı bir ağda (okul ya da telefon hotspot'u) kısa nettest. `apk update` birkaç saniyede bitmeli.
+2. `docker compose --profile webhooks down` → stack'i `--build` ile kur (çıktı log dosyasına).
+3. 7292c0c doğrulaması:
+   - Traefik API'sine worker'dan (`liman-internal`) erişilebiliyor, `liman-apps`'teki bir konteynerden erişilemiyor (403); host'tan durum ne?
+   - `traefik-dynamic` volume'undaki rotalar çalışıyor.
+   - `10.89.0.0/24` compose'da sabitlenmiş mi?
+4. 202 alan 3 webhook'un API logundaki `reason` alanı.
+5. Uçtan uca deneme: push → yayında; bozuk sağlık kontrolü → eski sürüm ayakta; rollback.
+6. `frame-ancestors 'none'` / `X-Frame-Options` kontrolü (yoksa ekle), sonra panel kutucuğu.
+7. ADR-0008/0009, ROADMAP Bölüm 7/15 + `.env.example`, NOTES, inceleme ve güvenlik denetimi, PR.
 
 ## Faz 0 — İskelet · `v0.1.0`
 
