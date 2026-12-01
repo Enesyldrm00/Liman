@@ -1,5 +1,12 @@
 import { apps, envVars, type Database, type EnvCipher } from "@liman/db";
-import { MAX_ENV_VALUE_BYTES, MAX_ENV_VARS, envPutBodySchema, type EnvList } from "@liman/shared";
+import {
+  MAX_ENV_TOTAL_BYTES,
+  MAX_ENV_VALUE_BYTES,
+  MAX_ENV_VARS,
+  envEntryBytes,
+  envPutBodySchema,
+  type EnvList,
+} from "@liman/shared";
 import { and, asc, eq, notInArray, sql } from "drizzle-orm";
 import express, { Router } from "express";
 import { requireAuth } from "../middleware/session.js";
@@ -79,11 +86,15 @@ export function envRouter(deps: EnvRouteDeps): Router {
         return "deleting" as const;
       }
 
-      const existing = new Set(
-        (await tx.select({ key: envVars.key }).from(envVars).where(eq(envVars.appId, app.id))).map(
-          (row) => row.key,
-        ),
+      const stored = new Map(
+        (
+          await tx
+            .select({ key: envVars.key, valueEnc: envVars.valueEnc })
+            .from(envVars)
+            .where(eq(envVars.appId, app.id))
+        ).map((row) => [row.key, row.valueEnc]),
       );
+      const existing = new Set(stored.keys());
       const missing = entries
         .map((entry, index) => ({ ...entry, index }))
         .filter((entry) => !entry.value && !existing.has(entry.key));
@@ -91,15 +102,29 @@ export function envRouter(deps: EnvRouteDeps): Router {
         return { missing: missing.map((entry) => ({ key: entry.key, index: entry.index })) };
       }
 
+      // The whole env must fit in a process environment (MAX_ENV_TOTAL_BYTES). Kept values
+      // count too; their size is read by decrypting them, which never leaves this handler.
+      let total = 0;
+      for (const entry of entries) {
+        const kept = stored.get(entry.key);
+        const value =
+          entry.value || (kept === undefined ? "" : envCipher.decrypt(app.id, entry.key, kept));
+        total += envEntryBytes(entry.key, value);
+      }
+      if (total > MAX_ENV_TOTAL_BYTES) {
+        return "too_large" as const;
+      }
+
       const keys = entries.map((entry) => entry.key);
-      await tx
+      const removed = await tx
         .delete(envVars)
         .where(
           and(
             eq(envVars.appId, app.id),
             keys.length > 0 ? notInArray(envVars.key, keys) : undefined,
           ),
-        );
+        )
+        .returning({ key: envVars.key });
 
       const changed = entries.filter(
         (entry): entry is { key: string; value: string } => !!entry.value,
@@ -119,12 +144,29 @@ export function envRouter(deps: EnvRouteDeps): Router {
             set: { valueEnc: sql`excluded.value_enc`, updatedAt: sql`now()` },
           });
       }
+      if (removed.length > 0 || changed.length > 0) {
+        // The running version still has the old env until a redeploy (ADR-0009).
+        await tx
+          .update(apps)
+          .set({ envChangedAt: sql`now()`, updatedAt: sql`${apps.updatedAt}` })
+          .where(eq(apps.id, app.id));
+      }
       // Kept keys are untouched, so their `updated_at` keeps saying when they last changed.
       return listKeys(tx, app.id);
     });
 
     if (result === "deleting") {
       sendDeleting(res);
+      return;
+    }
+    if (result === "too_large") {
+      sendError(
+        res,
+        400,
+        "validation_failed",
+        `All env values together must be at most ${String(MAX_ENV_TOTAL_BYTES / 1024)} KB`,
+        [{ path: "vars", message: "Env is too large in total" }],
+      );
       return;
     }
     if ("missing" in result) {

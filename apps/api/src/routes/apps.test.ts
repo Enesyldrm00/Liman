@@ -19,6 +19,7 @@ import {
   type DbClient,
 } from "@liman/db";
 import {
+  MAX_ENV_VALUE_BYTES,
   PIPELINE_JOB_OPTIONS,
   PIPELINE_QUEUE,
   apiErrorSchema,
@@ -829,6 +830,55 @@ describe("env", () => {
     await write(app, "put", path, owner.cookie)
       .send({ vars: [{ key: "BIG", value: "x".repeat(32 * 1024) }] })
       .expect(200);
+  });
+
+  it("limits the whole env to 1 MB, kept values included, and changes nothing past it", async () => {
+    const { app, owner, created, path } = await appWithEnv();
+    const big = "x".repeat(MAX_ENV_VALUE_BYTES - 100);
+    // 30 values of ~32 KB: about 960 KB, under the limit.
+    const first = Array.from({ length: 30 }, (_, i) => ({ key: `K${String(i)}`, value: big }));
+    await write(app, "put", path, owner.cookie).send({ vars: first }).expect(200);
+
+    // Keeping those 30 (sent without values) and adding three more goes over it.
+    const more = [
+      ...first.map((entry) => ({ key: entry.key })),
+      ...["X", "Y", "Z"].map((key) => ({ key, value: big })),
+    ];
+    const res = await write(app, "put", path, owner.cookie).send({ vars: more }).expect(400);
+    expect(res.body).toMatchObject({ error: { code: "validation_failed" } });
+    expect(await storedRows(created.id)).toHaveLength(30);
+  });
+
+  it("records when the env changed, for the redeploy prompt", async () => {
+    const { app, owner, created, path } = await appWithEnv();
+    const changedAt = async () =>
+      (await get(app, `/api/apps/${created.id}`, owner.cookie).expect(200)).body as {
+        envChangedAt: string | null;
+        updatedAt: string;
+      };
+    const fresh = await changedAt();
+    expect(fresh.envChangedAt).toBeNull();
+
+    await write(app, "put", path, owner.cookie)
+      .send({ vars: [{ key: "A", value: "1" }] })
+      .expect(200);
+    const set = await changedAt();
+    expect(set.envChangedAt).not.toBeNull();
+    // An env change is not a settings change.
+    expect(set.updatedAt).toBe(fresh.updatedAt);
+
+    // Sending the list back unchanged (values kept) is not a change.
+    await write(app, "put", path, owner.cookie)
+      .send({ vars: [{ key: "A" }] })
+      .expect(200);
+    expect((await changedAt()).envChangedAt).toBe(set.envChangedAt);
+
+    // Removing a key is.
+    await write(app, "put", path, owner.cookie).send({ vars: [] }).expect(200);
+    const removed = await changedAt();
+    expect(Date.parse(removed.envChangedAt ?? "")).toBeGreaterThan(
+      Date.parse(set.envChangedAt ?? ""),
+    );
   });
 
   it("never logs or echoes values, also on errors", async () => {
