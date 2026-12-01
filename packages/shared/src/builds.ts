@@ -53,11 +53,8 @@ export type Build = z.infer<typeof buildSchema>;
 export const buildPageSchema = cursorPageSchema(buildSchema);
 export type BuildPage = z.infer<typeof buildPageSchema>;
 
-/** `?cursor=` for the build list: opaque to clients. */
-export const buildCursorSchema = z
-  .string()
-  .max(200)
-  .regex(/^[A-Za-z0-9_-]+$/, "Invalid cursor");
+/** `?cursor=` for the build list: the ID of the last build of the previous page. */
+export const buildCursorSchema = z.uuid("Invalid cursor");
 
 /** `after_seq` and `limit` of `GET /api/builds/:id/logs` (query strings, hence coerced). */
 export const logPageQuerySchema = z.object({
