@@ -11,6 +11,8 @@ export interface FakeBuilderOptions {
   failIn?: { stage: Stage; message: string };
   /** Digest to "push"; defaults to one derived from the build. */
   digest?: string;
+  /** Extra lines the build stage prints (e.g. to check masking). */
+  output?: string[];
 }
 
 /** A Builder for tests: no git, no Docker, scripted timing and failures. */
@@ -21,6 +23,9 @@ export function createFakeBuilder(registryHost = "localhost:5000") {
 
   async function stage(name: Stage, hooks: BuildHooks): Promise<void> {
     hooks.log("stdout", `fake ${name}`);
+    if (name === "building") {
+      for (const line of options.output ?? []) hooks.log("stdout", line);
+    }
     if (options.hangIn === name) {
       await sleep(3_600_000, hooks.signal);
     }

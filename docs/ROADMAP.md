@@ -444,7 +444,7 @@ Her geçiş tek bir koşullu güncellemedir: durum, ancak beklenen durumdaysa de
 
 - Alt süreç çıktısı satırlara bölünür. Docker'ın ilerleme çıktısındaki `\r` normalize edilir. 4 KB'den uzun satırlar kesilir.
 - Her satıra build içinde artan bir `seq` verilir ve `stream` (`stdout`/`stderr`/`system`) etiketi eklenir. Aşama geçişleri `system` satırı olarak yazılır (ör. "▶ Building image").
-- **Maskeleme, satır yazılmadan önce yapılır.** Installation token'ı, webhook sırrı ve env değerleri gibi bilinen sırlar `****` ile değiştirilir.
+- **Maskeleme, satır yazılmadan önce yapılır.** Installation token'ı, webhook sırrı ve env değerleri gibi bilinen sırlar `****` ile değiştirilir. (1.4 notu: webhook sırrı hiçbir build sürecine girmediği için worker'a verilmiyor ve maskelenmiyor; bkz. ADR-0007.)
 - **Satırlar önce DB'ye yazılır, sonra yayınlanır.** Satırlar 250 ms'de bir ya da 100 satırda bir toplu yazılır, ardından `liman:build:<id>:logs` kanalına yayınlanır.
 - Build başına en fazla 20.000 satır tutulur. Aşılırsa tek bir uyarı satırı yazılır ve kalan satırlar atılır.
 - Build bitince final durumla birlikte `end` mesajı yayınlanır.

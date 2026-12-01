@@ -1,4 +1,4 @@
-import { createDb } from "@liman/db";
+import { createDb, createEnvCipher } from "@liman/db";
 import { createRepoTokens } from "@liman/github";
 import { EnvValidationError, PIPELINE_JOB_OPTIONS, PIPELINE_QUEUE } from "@liman/shared";
 import { Queue } from "bullmq";
@@ -10,6 +10,7 @@ import { createCancelFlags } from "./jobs/cancel-flags.js";
 import { startMaintenance, type PipelineQueue } from "./jobs/maintenance.js";
 import { startPipelineWorker } from "./jobs/processor.js";
 import { createLogger } from "./logger.js";
+import { createBuildLogs } from "./logs/writer.js";
 import { DEFAULT_TIMING } from "./pipeline/run-build.js";
 
 function readConfig(): Config {
@@ -62,6 +63,8 @@ const worker = startPipelineWorker({
     deployer: createDockerDeployer(),
     logger,
     timing: { ...DEFAULT_TIMING, buildTimeoutMs: config.buildTimeoutSeconds * 1000 },
+    envCipher: createEnvCipher(config.encryptionKey),
+    buildLogs: createBuildLogs({ db: dbClient.db, publisher: redis, logger }),
   },
 });
 

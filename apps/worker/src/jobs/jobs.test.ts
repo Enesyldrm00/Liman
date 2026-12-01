@@ -19,6 +19,7 @@ import {
   seedApp,
   seedBuild,
   startTestDb,
+  testEnvCipher,
   truncateAll,
   type TestDb,
 } from "../test/db.js";
@@ -75,6 +76,7 @@ function pipeline(): PipelineDeps {
     deployer: fakeDeployer.deployer,
     logger: silent,
     timing: { heartbeatMs: 50, cancelPollMs: 50, buildTimeoutMs: 10_000 },
+    envCipher: testEnvCipher,
   };
 }
 

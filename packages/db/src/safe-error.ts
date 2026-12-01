@@ -28,3 +28,20 @@ export function safeError(error: unknown): unknown {
   }
   return error;
 }
+
+/**
+ * Log fields for an error the worker only reports (it keeps going). Same rule as
+ * {@link safeError}: a failed query's parameters are build output or env values, so only
+ * the Postgres code and names are kept; any other error keeps its message.
+ */
+export function errorFields(error: unknown): Record<string, unknown> {
+  if (error instanceof DrizzleQueryError) {
+    return {
+      errorType: "DrizzleQueryError",
+      ...(error.cause ? { cause: postgresSummary(error.cause) } : {}),
+    };
+  }
+  return error instanceof Error
+    ? { errorType: error.name, errorMessage: error.message }
+    : { errorType: typeof error };
+}

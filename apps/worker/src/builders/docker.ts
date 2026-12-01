@@ -95,7 +95,7 @@ export function createDockerBuilder(options: DockerBuilderOptions): Builder {
     } catch (error) {
       throw githubStepError(error, "Could not get access to the repository");
     }
-    const mask = createMasker([token]);
+    const mask = createMasker([token, ...spec.maskSecrets]);
     try {
       let fullName: string;
       try {
@@ -111,6 +111,7 @@ export function createDockerBuilder(options: DockerBuilderOptions): Builder {
         commitSha: spec.commitSha,
         signal: hooks.signal,
         log: hooks.log,
+        maskSecrets: spec.maskSecrets,
         ...(options.gitProtocols ? { allowProtocols: options.gitProtocols } : {}),
       });
     } finally {

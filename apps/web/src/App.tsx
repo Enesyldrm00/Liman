@@ -4,6 +4,7 @@ import { fetchMe } from "./api/endpoints";
 import { Layout } from "./components/Layout";
 import { ErrorMessage, Loading } from "./components/Status";
 import { AppPage } from "./pages/AppPage";
+import { BuildPage } from "./pages/BuildPage";
 import { HomePage } from "./pages/HomePage";
 import { NewAppPage } from "./pages/NewAppPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
@@ -33,6 +34,7 @@ export function App() {
         <Route index element={<HomePage />} />
         <Route path="apps/new" element={<NewAppPage />} />
         <Route path="apps/:id" element={<AppPage />} />
+        <Route path="builds/:id" element={<BuildPage />} />
         <Route path="*" element={<NotFoundPage />} />
       </Route>
     </Routes>

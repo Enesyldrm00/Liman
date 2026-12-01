@@ -5,6 +5,7 @@ import { Link, useNavigate, useParams } from "react-router";
 import { ApiRequestError } from "../api/client";
 import { deleteApp, fetchApp } from "../api/endpoints";
 import { APPS_QUERY_KEY, AppStatusBadge } from "../components/AppList";
+import { BuildList } from "../components/BuildList";
 import { EnvEditor } from "../components/EnvEditor";
 import { ErrorMessage, Loading } from "../components/Status";
 
@@ -167,6 +168,18 @@ export function AppPage() {
         <Detail label="Port">{data.port}</Detail>
         <Detail label="Health path">{data.healthPath}</Detail>
       </dl>
+
+      <section
+        aria-labelledby="builds-heading"
+        className="rounded-lg border border-slate-200 bg-white p-4"
+      >
+        <h2 id="builds-heading" className="text-base font-medium text-slate-900">
+          Builds
+        </h2>
+        <div className="mt-3">
+          <BuildList appId={data.id} />
+        </div>
+      </section>
 
       <section
         aria-labelledby="env-heading"

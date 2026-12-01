@@ -36,6 +36,7 @@ import { Redis } from "ioredis";
 import request from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../app.js";
+import { unusedLogHub } from "../test/stubs.js";
 import type { GitHubAuth } from "../auth/github.js";
 import { createSessionStore } from "../auth/sessions.js";
 import type { Config } from "../config/index.js";
@@ -167,6 +168,7 @@ function makeApp(overrides: Partial<Config> = {}) {
       sessions: createSessionStore(dbClient.db, { ttlHours: 1 }),
       envCipher: cipher,
       pipeline: pipelineQueueFrom(queue),
+      logHub: unusedLogHub,
     }),
   });
 }
