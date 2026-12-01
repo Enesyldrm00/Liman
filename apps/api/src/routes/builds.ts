@@ -6,6 +6,7 @@ import {
   buildCursorSchema,
   buildLogChannel,
   logPageQuerySchema,
+  logSeqHeaderSchema,
   type Build,
   type BuildLogMessage,
   type BuildPage,
@@ -15,6 +16,7 @@ import {
 import { and, desc, eq, sql } from "drizzle-orm";
 import { Router, type Request, type Response } from "express";
 import type { Redis } from "ioredis";
+import type { Logger } from "pino";
 import { z } from "zod";
 import type { LogHub } from "../logs/hub.js";
 import {
@@ -35,6 +37,8 @@ export interface BuildRouteDeps {
   redis: Redis;
   logHub: LogHub;
   logStreamTiming?: LogStreamTiming;
+  /** Aborted on API shutdown; open log streams end so server.close() can finish. */
+  shutdown?: AbortSignal;
 }
 
 export const BUILD_PAGE_SIZE = 20;
@@ -61,8 +65,6 @@ export function toApiBuild(row: BuildRow): Build {
 
 const buildParamsSchema = z.object({ id: z.uuid() });
 const listQuerySchema = z.object({ cursor: buildCursorSchema.optional() });
-/** EventSource sends back the last `id` it saw; ours are seqs. */
-const lastEventIdSchema = z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 
 const workerCancellable: ReadonlySet<BuildStatus> = new Set(WORKER_CANCELLABLE_BUILD_STATUSES);
 
@@ -91,6 +93,55 @@ async function ownedBuild(db: Database, req: Request, res: Response): Promise<Bu
     return null;
   }
   return row.build;
+}
+
+export type CancelResult =
+  /** It was `queued`; now `cancelled` (200). */
+  | { kind: "cancelled"; build: BuildRow }
+  /** It is running; the worker stops it at the flag (202). */
+  | { kind: "flagged"; build: BuildRow }
+  /** `deploying`, final, or gone (409). */
+  | { kind: "conflict"; status: BuildStatus | null };
+
+/**
+ * ROADMAP section 8: a `queued` build is cancelled with a conditional update; a running
+ * one gets the cancel flag and the worker stops it within a second; `deploying` and final
+ * builds cannot be cancelled. `build` is the row as the caller read it, possibly stale.
+ */
+export async function cancelBuild(
+  db: Database,
+  redis: Pick<Redis, "set" | "publish">,
+  build: BuildRow,
+  log: Logger,
+): Promise<CancelResult> {
+  let current: BuildRow | undefined = build;
+  if (build.status === "queued") {
+    const [cancelled] = await db
+      .update(builds)
+      .set({ status: "cancelled", finishedAt: sql`now()` })
+      .where(and(eq(builds.id, build.id), eq(builds.status, "queued")))
+      .returning();
+    if (cancelled) {
+      log.info({ buildId: build.id }, "queued build cancelled");
+      // No worker ran it, so nobody else tells open log streams it is over.
+      const end: BuildLogMessage = { type: "end", status: "cancelled" };
+      await redis
+        .publish(buildLogChannel(build.id), JSON.stringify(end))
+        .catch((error: unknown) => {
+          log.warn({ err: safeError(error) }, "could not publish build end");
+        });
+      return { kind: "cancelled", build: cancelled };
+    }
+    // Scenario 5: 0 rows, so the worker claimed it meanwhile (or it was cancelled). Look
+    // again and fall through to the flag.
+    [current] = await db.select().from(builds).where(eq(builds.id, build.id));
+  }
+  if (!current || !workerCancellable.has(current.status)) {
+    return { kind: "conflict", status: current?.status ?? null };
+  }
+  await redis.set(buildCancelKey(current.id), "1", "EX", BUILD_CANCEL_TTL_SECONDS);
+  log.info({ buildId: current.id, status: current.status }, "build cancel requested");
+  return { kind: "flagged", build: current };
 }
 
 export function buildsRouter(deps: BuildRouteDeps): Router {
@@ -157,7 +208,7 @@ export function buildsRouter(deps: BuildRouteDeps): Router {
     if (!build) return;
     // A reconnecting EventSource sends Last-Event-ID; the first request may pass after_seq.
     const header = req.get("Last-Event-ID");
-    const resume = header === undefined ? undefined : lastEventIdSchema.safeParse(header);
+    const resume = header === undefined ? undefined : logSeqHeaderSchema.safeParse(header);
     const query = logPageQuerySchema.pick({ after_seq: true }).safeParse(req.query);
     if (resume?.success === false || !query.success) {
       sendValidation(res, "Invalid Last-Event-ID or after_seq");
@@ -170,53 +221,19 @@ export function buildsRouter(deps: BuildRouteDeps): Router {
       logger: req.log,
       buildId: build.id,
       afterSeq: resume?.data ?? query.data.after_seq,
+      ...(deps.shutdown ? { shutdown: deps.shutdown } : {}),
     });
   });
 
-  /**
-   * ROADMAP section 8: a `queued` build is cancelled here with a conditional update; a
-   * running one gets the cancel flag and the worker stops it within a second (202);
-   * `deploying` and final builds cannot be cancelled (409).
-   */
   router.post("/builds/:id/cancel", async (req, res) => {
     const build = await ownedBuild(db, req, res);
     if (!build) return;
-    if (build.status === "queued") {
-      const [cancelled] = await db
-        .update(builds)
-        .set({ status: "cancelled", finishedAt: sql`now()` })
-        .where(and(eq(builds.id, build.id), eq(builds.status, "queued")))
-        .returning();
-      if (cancelled) {
-        req.log.info({ buildId: build.id }, "queued build cancelled");
-        // No worker ran it, so nobody else tells open log streams it is over.
-        const end: BuildLogMessage = { type: "end", status: "cancelled" };
-        await redis
-          .publish(buildLogChannel(build.id), JSON.stringify(end))
-          .catch((error: unknown) => {
-            req.log.warn({ err: safeError(error) }, "could not publish build end");
-          });
-        res.json(toApiBuild(cancelled));
-        return;
-      }
-    }
-    // Scenario 5: the worker claimed it meanwhile; look again and fall through to the flag.
-    const [current] =
-      build.status === "queued"
-        ? await db.select().from(builds).where(eq(builds.id, build.id))
-        : [build];
-    if (!current || !workerCancellable.has(current.status)) {
-      sendError(
-        res,
-        409,
-        "conflict",
-        `A ${current?.status ?? "missing"} build cannot be cancelled`,
-      );
+    const result = await cancelBuild(db, redis, build, req.log);
+    if (result.kind === "conflict") {
+      sendError(res, 409, "conflict", `A ${result.status ?? "missing"} build cannot be cancelled`);
       return;
     }
-    await redis.set(buildCancelKey(current.id), "1", "EX", BUILD_CANCEL_TTL_SECONDS);
-    req.log.info({ buildId: current.id, status: current.status }, "build cancel requested");
-    res.status(202).json(toApiBuild(current));
+    res.status(result.kind === "cancelled" ? 200 : 202).json(toApiBuild(result.build));
   });
 
   return router;

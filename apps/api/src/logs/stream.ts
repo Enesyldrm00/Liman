@@ -1,16 +1,15 @@
-import { buildLogs, builds, type Database } from "@liman/db";
+import { buildLogs, builds, safeError, type Database } from "@liman/db";
 import {
   MAX_LOG_PAGE_SIZE,
   SSE_END_EVENT,
   isTerminalBuildStatus,
-  type BuildLogMessage,
   type BuildStatus,
   type LogLine,
 } from "@liman/shared";
 import { and, asc, eq, gt, sql } from "drizzle-orm";
 import type { Response } from "express";
 import type { Logger } from "pino";
-import type { LogHub } from "./hub.js";
+import { LogHubClosedError, type LogHub } from "./hub.js";
 
 // Live build log over SSE (ROADMAP section 11, ADR-0007):
 //   subscribe → read the table after the client's last seq → send the buffered messages
@@ -29,13 +28,23 @@ export interface LogStreamTiming {
   endGraceMs: number;
   /** Without a subscription (Redis down) the table is polled this often instead. */
   degradedPollMs: number;
+  /** A client that does not read for this long is dropped; it reconnects and resumes. */
+  writeTimeoutMs: number;
 }
 
 export const DEFAULT_LOG_STREAM_TIMING: LogStreamTiming = {
   heartbeatMs: 15_000,
   endGraceMs: 5_000,
   degradedPollMs: 2_000,
+  writeTimeoutMs: 30_000,
 };
+
+/**
+ * Live messages kept per client while it is busy (reading history, or waiting for a slow
+ * socket). Past this the client only remembers that it is behind and reads the table
+ * later: the lines are there, so memory per client stays small.
+ */
+const MAX_QUEUED_MESSAGES = 10;
 
 /** Lines of a build after `afterSeq`, in order. */
 export async function readLogLines(
@@ -68,20 +77,27 @@ export interface StreamOptions {
   buildId: string;
   /** The last seq the client has; lines after it are sent. */
   afterSeq: number;
+  /** Aborted when the API shuts down: the stream ends and the browser reconnects. */
+  shutdown?: AbortSignal;
 }
 
-/** Serves one SSE client until the build ends or the client goes away. */
+/** Serves one SSE client until the build ends, the client goes away or the API stops. */
 export async function streamBuildLogs(res: Response, options: StreamOptions): Promise<void> {
-  const { db, hub, timing, buildId, logger } = options;
+  const { db, hub, timing, buildId, logger, shutdown } = options;
   let lastSeq = options.afterSeq;
   let done = false;
-  let live = false;
-  const buffered: BuildLogMessage[] = [];
-  let unsubscribe: () => void = () => undefined;
-  const timers: { interval?: NodeJS.Timeout; grace?: NodeJS.Timeout } = {};
   // `done` changes in callbacks; read through this so the checks after an await are kept.
   const isDone = () => done;
-  // Every write goes through this chain, so history, buffered and live lines never
+  let unsubscribe: () => void = () => undefined;
+  const timers: { interval?: NodeJS.Timeout; grace?: NodeJS.Timeout } = {};
+
+  // Live messages wait here until the client is free; see MAX_QUEUED_MESSAGES.
+  let live = false;
+  const queued: LogLine[][] = [];
+  let behind = false;
+  let endStatus: BuildStatus | null = null;
+
+  // Every write goes through this chain, so history, queued and live lines never
   // interleave and `lastSeq` only grows.
   let chain: Promise<void> = Promise.resolve();
 
@@ -90,31 +106,44 @@ export async function streamBuildLogs(res: Response, options: StreamOptions): Pr
     done = true;
     clearInterval(timers.interval);
     clearTimeout(timers.grace);
+    shutdown?.removeEventListener("abort", finish);
     unsubscribe();
+    queued.length = 0;
     res.end();
   };
   res.on("close", finish);
+  shutdown?.addEventListener("abort", finish, { once: true });
+  if (shutdown?.aborted) finish();
 
   const serial = (task: () => Promise<void>) => {
     chain = chain
       .then(() => (done ? undefined : task()))
       .catch((error: unknown) => {
-        logger.warn({ buildId, errorMessage: (error as Error).message }, "log stream failed");
+        logger.warn({ buildId, err: safeError(error) }, "log stream failed");
         finish();
       });
     return chain;
   };
 
-  /** Writes and waits for the socket to drain, so a slow client does not fill our memory. */
+  /**
+   * Writes and waits for the socket to drain, so a slow client does not fill our memory.
+   * A client that does not drain within the write timeout is dropped.
+   */
   const write = async (chunk: string) => {
     if (done || chunk === "") return;
     if (res.write(chunk)) return;
     await new Promise<void>((resolve) => {
       const go = () => {
+        clearTimeout(timer);
         res.off("drain", go);
         res.off("close", go);
         resolve();
       };
+      const timer = setTimeout(() => {
+        logger.info({ buildId }, "log stream client is not reading, closing");
+        go();
+        finish();
+      }, timing.writeTimeoutMs);
       res.on("drain", go);
       res.on("close", go);
     });
@@ -133,10 +162,10 @@ export async function streamBuildLogs(res: Response, options: StreamOptions): Pr
 
   /** Everything in the table after `lastSeq`, page by page. */
   const catchUp = async () => {
-    for (;;) {
+    while (!isDone()) {
       const page = await readLogLines(db, buildId, lastSeq, MAX_LOG_PAGE_SIZE);
       await sendLines(page);
-      if (page.length < MAX_LOG_PAGE_SIZE || done) return;
+      if (page.length < MAX_LOG_PAGE_SIZE) return;
     }
   };
 
@@ -145,21 +174,40 @@ export async function streamBuildLogs(res: Response, options: StreamOptions): Pr
     finish();
   };
 
-  const handle = async (message: BuildLogMessage) => {
-    if (message.type === "end") {
-      // Lines published before `end` are already handled; a lost publish is in the table.
-      await catchUp();
-      await sendEnd(message.status);
-      return;
+  /** Sends what arrived live: queued lines, then a catch-up if any were dropped, then `end`. */
+  const drainLive = async () => {
+    while (!isDone()) {
+      const lines = queued.shift();
+      if (!lines) break;
+      const first = lines[0];
+      // A gap means a publish was lost (or we reconnected to Redis): the table has the lines.
+      if (first && first.seq > lastSeq + 1) await catchUp();
+      await sendLines(lines);
     }
-    const first = message.lines[0];
-    // A gap means a publish was lost (or we reconnected to Redis): the table has the lines.
-    if (first && first.seq > lastSeq + 1) await catchUp();
-    await sendLines(message.lines);
+    if (behind) {
+      behind = false;
+      await catchUp();
+    }
+    if (endStatus !== null && !isDone()) {
+      // Lines published before `end` are handled above; a lost publish is in the table.
+      await catchUp();
+      await sendEnd(endStatus);
+    }
+  };
+
+  let drainScheduled = false;
+  const scheduleDrain = () => {
+    if (!live || drainScheduled || done) return;
+    drainScheduled = true;
+    void serial(async () => {
+      drainScheduled = false;
+      await drainLive();
+    });
   };
 
   /** Ends the stream for a final build that will not get (or did not get) an `end`. */
   const checkFinal = async () => {
+    if (isDone()) return;
     const [row] = await db
       .select({
         status: builds.status,
@@ -167,6 +215,7 @@ export async function streamBuildLogs(res: Response, options: StreamOptions): Pr
       })
       .from(builds)
       .where(eq(builds.id, buildId));
+    if (isDone()) return;
     if (!row) {
       finish();
       return;
@@ -192,21 +241,31 @@ export async function streamBuildLogs(res: Response, options: StreamOptions): Pr
   });
   res.flushHeaders();
   await write("retry: 3000\n\n");
+  if (isDone()) return;
 
-  // 1. Subscribe first; until the history is sent, messages wait in `buffered`.
+  // 1. Subscribe first; until the history is sent, messages wait in `queued`.
   let subscribed = true;
   try {
-    unsubscribe = await hub.subscribe(buildId, {
+    const remove = await hub.subscribe(buildId, {
       onMessage(message) {
-        if (live) void serial(() => handle(message));
-        else buffered.push(message);
+        if (done) return;
+        if (message.type === "end") endStatus = message.status;
+        else if (queued.length < MAX_QUEUED_MESSAGES) queued.push(message.lines);
+        else behind = true;
+        scheduleDrain();
       },
       onClose: finish,
     });
+    unsubscribe = remove;
   } catch (error) {
+    if (error instanceof LogHubClosedError) {
+      // The API is shutting down; polling would keep server.close() waiting.
+      finish();
+      return;
+    }
     subscribed = false;
     logger.warn(
-      { buildId, errorMessage: (error as Error).message },
+      { buildId, err: safeError(error) },
       "log subscription failed, polling the table instead",
     );
   }
@@ -215,24 +274,29 @@ export async function streamBuildLogs(res: Response, options: StreamOptions): Pr
     return;
   }
 
-  // 2–5. History from the table, then the buffer, then live.
+  // 2–5. History from the table, then the queued messages, then live.
   await serial(async () => {
     await catchUp();
     live = true;
-    for (const message of buffered.splice(0)) {
-      await handle(message);
-    }
+    await drainLive();
     await checkFinal();
   });
 
-  // Heartbeat, plus a catch-up read: covers a lost publish and a missing `end`.
+  // Heartbeat, plus a catch-up read: covers a lost publish and a missing `end`. A tick is
+  // skipped while the previous one still waits (e.g. on a slow socket).
+  let ticking = false;
   timers.interval = setInterval(
-    () =>
+    () => {
+      if (ticking) return;
+      ticking = true;
       void serial(async () => {
         await write(": heartbeat\n\n");
         await catchUp();
         await checkFinal();
-      }),
+      }).finally(() => {
+        ticking = false;
+      });
+    },
     subscribed ? timing.heartbeatMs : timing.degradedPollMs,
   );
   if (isDone()) clearInterval(timers.interval);

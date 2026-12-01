@@ -47,6 +47,8 @@ subscriber.on("error", (error: Error) => {
   logger.error({ errorMessage: error.message }, "redis subscriber connection error");
 });
 const logHub = createLogHub(subscriber, logger);
+// Ends every open log stream on shutdown, also those polling without a subscription.
+const closingStreams = new AbortController();
 
 const app = createApp({
   logger,
@@ -60,6 +62,7 @@ const app = createApp({
     envCipher: createEnvCipher(config.encryptionKey),
     pipeline,
     logHub,
+    shutdown: closingStreams.signal,
   }),
 });
 
@@ -75,6 +78,7 @@ function shutdown(signal: string): void {
   logger.info({ signal }, "shutting down");
   // Open log streams would keep server.close() waiting; ending them makes the browsers
   // reconnect (to another instance, or to this one once it is back).
+  closingStreams.abort();
   void logHub.close();
   server.close(() => {
     void Promise.allSettled([dbClient.close(), redis.quit(), pipeline.close()]).then(() =>

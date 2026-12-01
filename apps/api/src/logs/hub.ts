@@ -29,6 +29,16 @@ interface Channel {
   listeners: Set<LogListener>;
   /** The SUBSCRIBE in flight or done; later listeners of the channel wait for it too. */
   ready: Promise<unknown>;
+  /** Redis confirmed the SUBSCRIBE. */
+  subscribed: boolean;
+}
+
+/** `subscribe` after `close`: the API is shutting down. */
+export class LogHubClosedError extends Error {
+  constructor() {
+    super("log hub is closed");
+    this.name = "LogHubClosedError";
+  }
 }
 
 export function createLogHub(subscriber: Subscriber, logger: Logger): LogHub {
@@ -50,24 +60,46 @@ export function createLogHub(subscriber: Subscriber, logger: Logger): LogHub {
     }
   });
 
+  const unsubscribe = (channel: string) => {
+    subscriber.unsubscribe(channel).catch((error: unknown) => {
+      logger.warn({ channel, errorMessage: (error as Error).message }, "unsubscribe failed");
+    });
+  };
+
   const drop = (channel: string, entry: Channel) => {
     channels.delete(channel);
-    // Commands on one connection run in order: a SUBSCRIBE sent after this UNSUBSCRIBE
-    // (a new client of the same build) is not undone by it.
+    if (entry.subscribed) {
+      // Sent now: commands on one connection run in order, so a SUBSCRIBE of a new client
+      // of the same build, sent after this, is not undone by it.
+      unsubscribe(channel);
+      return;
+    }
+    // Still in flight. If a new client of the build arrived meanwhile, its SUBSCRIBE is
+    // already queued behind ours; unsubscribing afterwards would cut it off, so the
+    // channel is left to the new entry.
     entry.ready
-      .then(() => subscriber.unsubscribe(channel))
-      .catch((error: unknown) => {
-        logger.warn({ channel, errorMessage: (error as Error).message }, "unsubscribe failed");
-      });
+      .then(() => {
+        if (!channels.has(channel)) unsubscribe(channel);
+      })
+      .catch(() => undefined);
   };
 
   return {
     async subscribe(buildId, listener) {
-      if (closed) throw new Error("log hub is closed");
+      if (closed) throw new LogHubClosedError();
       const channel = buildLogChannel(buildId);
       let entry = channels.get(channel);
       if (!entry) {
-        entry = { listeners: new Set(), ready: subscriber.subscribe(channel) };
+        const created: Channel = {
+          listeners: new Set(),
+          ready: subscriber.subscribe(channel),
+          subscribed: false,
+        };
+        created.ready = created.ready.then((result) => {
+          created.subscribed = true;
+          return result;
+        });
+        entry = created;
         channels.set(channel, entry);
       }
       entry.listeners.add(listener);

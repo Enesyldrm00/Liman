@@ -43,10 +43,10 @@ import { createSessionStore } from "../auth/sessions.js";
 import type { Config } from "../config/index.js";
 import type { GitHubApp } from "@liman/github";
 import { createLogger } from "../logger.js";
-import { createLogHub, type LogHub } from "../logs/hub.js";
+import { LogHubClosedError, createLogHub, type LogHub } from "../logs/hub.js";
 import type { LogStreamTiming } from "../logs/stream.js";
 import { unusedPipeline } from "../test/stubs.js";
-import { BUILD_PAGE_SIZE } from "./builds.js";
+import { BUILD_PAGE_SIZE, cancelBuild } from "./builds.js";
 import { apiRoutes } from "./index.js";
 
 const PUBLIC_URL = "http://liman.localhost";
@@ -115,9 +115,14 @@ const config: Config = {
   },
 };
 
-const TIMING: LogStreamTiming = { heartbeatMs: 100, endGraceMs: 300, degradedPollMs: 100 };
+const TIMING: LogStreamTiming = {
+  heartbeatMs: 100,
+  endGraceMs: 300,
+  degradedPollMs: 100,
+  writeTimeoutMs: 5_000,
+};
 
-function makeApp(logHub: LogHub = hub) {
+function makeApp(logHub: LogHub = hub, shutdown?: AbortSignal) {
   return createApp({
     logger: createLogger({ logLevel: "silent" }),
     registerRoutes: apiRoutes({
@@ -131,13 +136,14 @@ function makeApp(logHub: LogHub = hub) {
       pipeline: unusedPipeline,
       logHub,
       logStreamTiming: TIMING,
+      ...(shutdown ? { shutdown } : {}),
     }),
   });
 }
 
 /** A listening server for SSE, closed after the test. */
-async function listen(logHub: LogHub = hub): Promise<string> {
-  const server = makeApp(logHub).listen(0);
+async function listen(logHub: LogHub = hub, shutdown?: AbortSignal): Promise<string> {
+  const server = makeApp(logHub, shutdown).listen(0);
   servers.push(server);
   await new Promise((resolve) => server.once("listening", resolve));
   return `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`;
@@ -542,15 +548,56 @@ describe("GET /api/builds/:id/logs/stream", () => {
     expect(both.seqs()).toEqual([10]);
   });
 
-  it("rejects a Last-Event-ID that is not a seq", async () => {
+  it.each(["abc", "", "0x10", "-1", "1.5", "3000000000"])(
+    "rejects a Last-Event-ID of %j",
+    async (value) => {
+      const { owner, app } = await setup();
+      const build = await addBuild(app.id);
+      const res = await request(makeApp())
+        .get(`/api/builds/${build.id}/logs/stream`)
+        .set("Cookie", owner.cookie)
+        .set("Last-Event-ID", value)
+        .expect(400);
+      expect(apiErrorSchema.parse(res.body).error.code).toBe("validation_failed");
+    },
+  );
+
+  it("rejects an after_seq beyond the seq column (400, not a database error)", async () => {
     const { owner, app } = await setup();
     const build = await addBuild(app.id);
-    const res = await request(makeApp())
-      .get(`/api/builds/${build.id}/logs/stream`)
-      .set("Cookie", owner.cookie)
-      .set("Last-Event-ID", "abc")
-      .expect(400);
-    expect(apiErrorSchema.parse(res.body).error.code).toBe("validation_failed");
+    for (const path of ["logs", "logs/stream"]) {
+      await request(makeApp())
+        .get(`/api/builds/${build.id}/${path}?after_seq=3000000000`)
+        .set("Cookie", owner.cookie)
+        .expect(400);
+    }
+  });
+
+  it("keeps every line when more live messages arrive than a client queues", async () => {
+    const { owner, app } = await setup();
+    const build = await addBuild(app.id);
+    await emit(build.id, 1, 3);
+    // 60 single-line messages arrive before the history is read: far more than the
+    // per-client queue holds, so the client falls behind and reads the table instead.
+    const flooding: LogHub = {
+      async subscribe(id, listener) {
+        const unsubscribe = await hub.subscribe(id, listener);
+        for (let seq = 4; seq <= 63; seq += 1) await emit(build.id, seq, seq);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        return unsubscribe;
+      },
+      close: () => Promise.resolve(),
+    };
+    const stream = await openStream(
+      await listen(flooding),
+      `/api/builds/${build.id}/logs/stream`,
+      owner.cookie,
+    );
+    await expect.poll(() => stream.seqs().length).toBe(63);
+    await emit(build.id, 64, 64);
+    await finishBuild(build.id, "succeeded");
+    await stream.finished;
+    expect(stream.seqs()).toEqual(range(1, 64));
   });
 
   it("is only for the build's owner", async () => {
@@ -636,6 +683,99 @@ describe("GET /api/builds/:id/logs/stream", () => {
     await own.close();
     await stream.finished;
     expect(stream.end()).toBeUndefined();
+  });
+
+  it("ends a polling stream on shutdown too (it has no hub listener)", async () => {
+    const { owner, app } = await setup();
+    const build = await addBuild(app.id);
+    const broken: LogHub = {
+      subscribe: () => Promise.reject(new Error("redis down")),
+      close: () => Promise.resolve(),
+    };
+    const shutdown = new AbortController();
+    const stream = await openStream(
+      await listen(broken, shutdown.signal),
+      `/api/builds/${build.id}/logs/stream`,
+      owner.cookie,
+    );
+    await expect.poll(() => stream.comments()).toBeGreaterThanOrEqual(1);
+    shutdown.abort();
+    await stream.finished;
+    expect(stream.end()).toBeUndefined();
+  });
+
+  it("does not fall back to polling when the hub is already closed", async () => {
+    const { owner, app } = await setup();
+    const build = await addBuild(app.id);
+    const closed: LogHub = {
+      subscribe: () => Promise.reject(new LogHubClosedError()),
+      close: () => Promise.resolve(),
+    };
+    const stream = await openStream(
+      await listen(closed),
+      `/api/builds/${build.id}/logs/stream`,
+      owner.cookie,
+    );
+    await stream.finished;
+    expect(stream.comments()).toBe(0);
+  });
+
+  it("resubscribes a build whose last client just left", async () => {
+    const { app } = await setup();
+    const build = await addBuild(app.id);
+    const own = createLogHub(
+      new Redis(redisContainer.getConnectionUrl()),
+      pino({ level: "silent" }),
+    );
+    const got: BuildLogMessage[] = [];
+    const ignore = { onMessage: () => undefined, onClose: () => undefined };
+    for (let i = 0; i < 5; i += 1) {
+      const remove = await own.subscribe(build.id, ignore);
+      remove();
+    }
+    // Left and came back in the same tick: the UNSUBSCRIBE must not cut the new client off.
+    const remove = await own.subscribe(build.id, ignore);
+    remove();
+    const unsubscribe = await own.subscribe(build.id, {
+      onMessage: (message) => got.push(message),
+      onClose: () => undefined,
+    });
+    await publish(build.id, { type: "end", status: "succeeded" });
+    await expect.poll(() => got).toEqual([{ type: "end", status: "succeeded" }]);
+    expect(await subscribers(build.id)).toBe(1);
+    unsubscribe();
+    await expect.poll(() => subscribers(build.id)).toBe(0);
+    await own.close();
+  });
+});
+
+describe("cancelBuild (scenario 5)", () => {
+  const silent = pino({ level: "silent" });
+
+  it("falls through to the flag when the worker claimed the build after it was read", async () => {
+    const { app } = await setup();
+    const build = await addBuild(app.id, "queued");
+    // The API read `queued`; the worker claims it before the conditional UPDATE runs.
+    await dbClient.db.update(builds).set({ status: "cloning" }).where(eq(builds.id, build.id));
+    const result = await cancelBuild(dbClient.db, redis, build, silent);
+    expect(result).toMatchObject({ kind: "flagged", build: { status: "cloning" } });
+    expect(await redis.exists(buildCancelKey(build.id))).toBe(1);
+    const [row] = await dbClient.db.select().from(builds).where(eq(builds.id, build.id));
+    expect(row?.status).toBe("cloning");
+  });
+
+  it("answers conflict when the build was cancelled by someone else meanwhile", async () => {
+    const { app } = await setup();
+    const build = await addBuild(app.id, "queued");
+    await dbClient.db
+      .update(builds)
+      .set({ status: "cancelled", finishedAt: new Date() })
+      .where(eq(builds.id, build.id));
+    expect(await cancelBuild(dbClient.db, redis, build, silent)).toEqual({
+      kind: "conflict",
+      status: "cancelled",
+    });
+    expect(await redis.exists(buildCancelKey(build.id))).toBe(0);
   });
 });
 

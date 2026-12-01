@@ -11,6 +11,9 @@ export const MAX_LOG_LINES_PER_BUILD = 20_000;
 /** ROADMAP section 10: `GET /api/builds/:id/logs?limit=` is at most this. */
 export const MAX_LOG_PAGE_SIZE = 1000;
 
+/** `build_logs.seq` is a Postgres integer; a larger `after_seq` would fail the query. */
+export const MAX_LOG_SEQ = 2_147_483_647;
+
 /** Redis channel the worker publishes a build's new lines and its `end` message on. */
 export const buildLogChannel = (buildId: string) => `liman:build:${buildId}:logs`;
 
@@ -58,9 +61,19 @@ export const buildCursorSchema = z.uuid("Invalid cursor");
 
 /** `after_seq` and `limit` of `GET /api/builds/:id/logs` (query strings, hence coerced). */
 export const logPageQuerySchema = z.object({
-  after_seq: z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER).default(0),
+  after_seq: z.coerce.number().int().min(0).max(MAX_LOG_SEQ).default(0),
   limit: z.coerce.number().int().min(1).max(MAX_LOG_PAGE_SIZE).default(MAX_LOG_PAGE_SIZE),
 });
+
+/**
+ * `Last-Event-ID`: EventSource sends back the last `id` it saw, and ours are seqs. Plain
+ * digits only; `z.coerce` would also take "", " " or "0x10".
+ */
+export const logSeqHeaderSchema = z
+  .string()
+  .regex(/^\d{1,10}$/)
+  .transform(Number)
+  .pipe(z.number().max(MAX_LOG_SEQ));
 
 export const logPageSchema = z.object({
   lines: z.array(logLineSchema),
