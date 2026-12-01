@@ -6,6 +6,7 @@ import { createSessionStore } from "./auth/sessions.js";
 import { loadConfig, type Config } from "./config/index.js";
 import { createGitHubApp } from "@liman/github";
 import { createLogger } from "./logger.js";
+import { createLogHub } from "./logs/hub.js";
 import { createPipelineQueue } from "./queue.js";
 import { createRedis } from "./redis.js";
 import { apiRoutes } from "./routes/index.js";
@@ -39,6 +40,14 @@ redis.on("error", (error: Error) => {
 
 const pipeline = createPipelineQueue(config.redisUrl);
 
+// A second connection: a Redis connection in subscriber mode cannot run other commands.
+// One per process, shared by every live log stream (ROADMAP section 11).
+const subscriber = createRedis(config.redisUrl);
+subscriber.on("error", (error: Error) => {
+  logger.error({ errorMessage: error.message }, "redis subscriber connection error");
+});
+const logHub = createLogHub(subscriber, logger);
+
 const app = createApp({
   logger,
   registerRoutes: apiRoutes({
@@ -50,6 +59,7 @@ const app = createApp({
     sessions: createSessionStore(dbClient.db, { ttlHours: config.sessionTtlHours }),
     envCipher: createEnvCipher(config.encryptionKey),
     pipeline,
+    logHub,
   }),
 });
 
@@ -63,6 +73,9 @@ const server = app.listen(config.port, "0.0.0.0", (error?: Error) => {
 
 function shutdown(signal: string): void {
   logger.info({ signal }, "shutting down");
+  // Open log streams would keep server.close() waiting; ending them makes the browsers
+  // reconnect (to another instance, or to this one once it is back).
+  void logHub.close();
   server.close(() => {
     void Promise.allSettled([dbClient.close(), redis.quit(), pipeline.close()]).then(() =>
       process.exit(0),

@@ -34,7 +34,7 @@ import type { GitHubApp } from "@liman/github";
 import { syncInstallations } from "../github/installations.js";
 import { createLogger } from "../logger.js";
 import { apiRoutes } from "./index.js";
-import { unusedPipeline } from "../test/stubs.js";
+import { unusedLogHub, unusedPipeline } from "../test/stubs.js";
 
 const PUBLIC_URL = "http://liman.localhost";
 const ALLOWED_ID = 1001;
@@ -182,6 +182,7 @@ function makeApp(config: Config = makeConfig()) {
       sessions: createSessionStore(dbClient.db, { ttlHours: config.sessionTtlHours }),
       envCipher: createEnvCipher(config.encryptionKey),
       pipeline: unusedPipeline,
+      logHub: unusedLogHub,
     }),
   });
 }

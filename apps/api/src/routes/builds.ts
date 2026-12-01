@@ -1,0 +1,224 @@
+import { apps, builds, type Database } from "@liman/db";
+import {
+  BUILD_CANCEL_TTL_SECONDS,
+  WORKER_CANCELLABLE_BUILD_STATUSES,
+  buildCancelKey,
+  buildCursorSchema,
+  buildLogChannel,
+  logPageQuerySchema,
+  type Build,
+  type BuildLogMessage,
+  type BuildPage,
+  type BuildStatus,
+  type LogPage,
+} from "@liman/shared";
+import { and, desc, eq, sql } from "drizzle-orm";
+import { Router, type Request, type Response } from "express";
+import type { Redis } from "ioredis";
+import { z } from "zod";
+import type { LogHub } from "../logs/hub.js";
+import {
+  DEFAULT_LOG_STREAM_TIMING,
+  readLogLines,
+  streamBuildLogs,
+  type LogStreamTiming,
+} from "../logs/stream.js";
+import { requireAuth } from "../middleware/session.js";
+import { safeError } from "../safe-error.js";
+import { ownedApp } from "./apps.js";
+import { currentUserId, sendError, sendValidation } from "./helpers.js";
+
+// Builds and their logs (ROADMAP 1.4, section 10): history, detail, paged log, live log
+// over SSE, and cancel.
+
+export interface BuildRouteDeps {
+  db: Database;
+  redis: Redis;
+  logHub: LogHub;
+  logStreamTiming?: LogStreamTiming;
+}
+
+export const BUILD_PAGE_SIZE = 20;
+
+type BuildRow = typeof builds.$inferSelect;
+
+export function toApiBuild(row: BuildRow): Build {
+  return {
+    id: row.id,
+    appId: row.appId,
+    trigger: row.trigger,
+    commitSha: row.commitSha,
+    commitMessage: row.commitMessage,
+    commitAuthor: row.commitAuthor,
+    status: row.status,
+    failedStage: row.failedStage,
+    errorMessage: row.errorMessage,
+    imageRef: row.imageRef,
+    queuedAt: row.queuedAt.toISOString(),
+    startedAt: row.startedAt?.toISOString() ?? null,
+    finishedAt: row.finishedAt?.toISOString() ?? null,
+  };
+}
+
+const buildParamsSchema = z.object({ id: z.uuid() });
+const listQuerySchema = z.object({ cursor: buildCursorSchema.optional() });
+/** EventSource sends back the last `id` it saw; ours are seqs. */
+const lastEventIdSchema = z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+
+const workerCancellable: ReadonlySet<BuildStatus> = new Set(WORKER_CANCELLABLE_BUILD_STATUSES);
+
+/**
+ * Loads `:id` and checks the signed-in user owns its app. Answers 400, 404 or 403 and
+ * returns null otherwise.
+ */
+async function ownedBuild(db: Database, req: Request, res: Response): Promise<BuildRow | null> {
+  const params = buildParamsSchema.safeParse(req.params);
+  if (!params.success) {
+    sendValidation(res, "Invalid build ID", params.error);
+    return null;
+  }
+  const [row] = await db
+    .select({ build: builds, ownerId: apps.ownerId })
+    .from(builds)
+    .innerJoin(apps, eq(apps.id, builds.appId))
+    .where(eq(builds.id, params.data.id))
+    .limit(1);
+  if (!row) {
+    sendError(res, 404, "not_found", "Build not found");
+    return null;
+  }
+  if (row.ownerId !== currentUserId(req)) {
+    sendError(res, 403, "forbidden", "Not your build");
+    return null;
+  }
+  return row.build;
+}
+
+export function buildsRouter(deps: BuildRouteDeps): Router {
+  const { db, redis, logHub } = deps;
+  const timing = deps.logStreamTiming ?? DEFAULT_LOG_STREAM_TIMING;
+  const router = Router();
+
+  router.use("/builds", requireAuth);
+
+  /** Newest first. The cursor is the last build's ID; ties on `queued_at` go by ID. */
+  router.get("/apps/:id/builds", requireAuth, async (req, res) => {
+    const app = await ownedApp(db, req, res);
+    if (!app) return;
+    const query = listQuerySchema.safeParse(req.query);
+    if (!query.success) {
+      sendValidation(res, "Invalid cursor", query.error);
+      return;
+    }
+    const cursor = query.data.cursor;
+    // Compared in SQL against the cursor row: JavaScript dates would lose the microseconds.
+    const after = cursor
+      ? sql`(${builds.queuedAt}, ${builds.id}) < (select b.queued_at, b.id from builds b where b.id = ${cursor} and b.app_id = ${app.id})`
+      : undefined;
+    const rows = await db
+      .select()
+      .from(builds)
+      .where(and(eq(builds.appId, app.id), after))
+      .orderBy(desc(builds.queuedAt), desc(builds.id))
+      .limit(BUILD_PAGE_SIZE + 1);
+    const items = rows.slice(0, BUILD_PAGE_SIZE);
+    const last = items.at(-1);
+    const body: BuildPage = {
+      items: items.map(toApiBuild),
+      nextCursor: rows.length > BUILD_PAGE_SIZE && last ? last.id : null,
+    };
+    res.json(body);
+  });
+
+  router.get("/builds/:id", async (req, res) => {
+    const build = await ownedBuild(db, req, res);
+    if (build) res.json(toApiBuild(build));
+  });
+
+  router.get("/builds/:id/logs", async (req, res) => {
+    const build = await ownedBuild(db, req, res);
+    if (!build) return;
+    const query = logPageQuerySchema.safeParse(req.query);
+    if (!query.success) {
+      sendValidation(res, "Invalid query", query.error);
+      return;
+    }
+    const { after_seq: afterSeq, limit } = query.data;
+    const lines = await readLogLines(db, build.id, afterSeq, limit);
+    const last = lines.at(-1);
+    const body: LogPage = {
+      lines,
+      nextAfterSeq: lines.length === limit && last ? last.seq : null,
+    };
+    res.json(body);
+  });
+
+  router.get("/builds/:id/logs/stream", async (req, res) => {
+    const build = await ownedBuild(db, req, res);
+    if (!build) return;
+    // A reconnecting EventSource sends Last-Event-ID; the first request may pass after_seq.
+    const header = req.get("Last-Event-ID");
+    const resume = header === undefined ? undefined : lastEventIdSchema.safeParse(header);
+    const query = logPageQuerySchema.pick({ after_seq: true }).safeParse(req.query);
+    if (resume?.success === false || !query.success) {
+      sendValidation(res, "Invalid Last-Event-ID or after_seq");
+      return;
+    }
+    await streamBuildLogs(res, {
+      db,
+      hub: logHub,
+      timing,
+      logger: req.log,
+      buildId: build.id,
+      afterSeq: resume?.data ?? query.data.after_seq,
+    });
+  });
+
+  /**
+   * ROADMAP section 8: a `queued` build is cancelled here with a conditional update; a
+   * running one gets the cancel flag and the worker stops it within a second (202);
+   * `deploying` and final builds cannot be cancelled (409).
+   */
+  router.post("/builds/:id/cancel", async (req, res) => {
+    const build = await ownedBuild(db, req, res);
+    if (!build) return;
+    if (build.status === "queued") {
+      const [cancelled] = await db
+        .update(builds)
+        .set({ status: "cancelled", finishedAt: sql`now()` })
+        .where(and(eq(builds.id, build.id), eq(builds.status, "queued")))
+        .returning();
+      if (cancelled) {
+        req.log.info({ buildId: build.id }, "queued build cancelled");
+        // No worker ran it, so nobody else tells open log streams it is over.
+        const end: BuildLogMessage = { type: "end", status: "cancelled" };
+        await redis
+          .publish(buildLogChannel(build.id), JSON.stringify(end))
+          .catch((error: unknown) => {
+            req.log.warn({ err: safeError(error) }, "could not publish build end");
+          });
+        res.json(toApiBuild(cancelled));
+        return;
+      }
+    }
+    // Scenario 5: the worker claimed it meanwhile; look again and fall through to the flag.
+    const [current] =
+      build.status === "queued"
+        ? await db.select().from(builds).where(eq(builds.id, build.id))
+        : [build];
+    if (!current || !workerCancellable.has(current.status)) {
+      sendError(
+        res,
+        409,
+        "conflict",
+        `A ${current?.status ?? "missing"} build cannot be cancelled`,
+      );
+      return;
+    }
+    await redis.set(buildCancelKey(current.id), "1", "EX", BUILD_CANCEL_TTL_SECONDS);
+    req.log.info({ buildId: current.id, status: current.status }, "build cancel requested");
+    res.status(202).json(toApiBuild(current));
+  });
+
+  return router;
+}
