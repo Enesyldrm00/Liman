@@ -4,6 +4,7 @@ import { requireSameOrigin } from "../middleware/origin-check.js";
 import { loadSession } from "../middleware/session.js";
 import { appsRouter, type AppRouteDeps } from "./apps.js";
 import { authRouter, type AuthRouteDeps } from "./auth.js";
+import { buildsRouter, type BuildRouteDeps } from "./builds.js";
 import { envRouter, type EnvRouteDeps } from "./env.js";
 import { githubRouter, type GitHubRouteDeps } from "./github.js";
 import { webhookRouter, type WebhookRouteDeps } from "../webhooks/router.js";
@@ -12,6 +13,7 @@ export type ApiDeps = AuthRouteDeps &
   GitHubRouteDeps &
   AppRouteDeps &
   EnvRouteDeps &
+  BuildRouteDeps &
   WebhookRouteDeps;
 
 /** Mounts everything under `/api`. Pass the result to `createApp({ registerRoutes })`. */
@@ -35,5 +37,6 @@ export function apiRoutes(deps: ApiDeps): (app: Express) => void {
     // Env first: its larger JSON limit must parse /apps/:id/env before the apps router does.
     app.use("/api", envRouter(deps));
     app.use("/api", appsRouter(deps));
+    app.use("/api", buildsRouter(deps));
   };
 }

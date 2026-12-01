@@ -78,6 +78,7 @@ const spec = (commitSha: string, buildId: string): BuildSpec => ({
   appId: APP_ID,
   commitSha,
   repo: { installationId: 1, repoId: 2 },
+  maskSecrets: [],
 });
 
 beforeAll(async () => {

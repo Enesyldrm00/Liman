@@ -5,6 +5,8 @@ import {
   randomBytes,
   type KeyObject,
 } from "node:crypto";
+import { base64KeySchema } from "@liman/shared";
+import { z } from "zod";
 
 // Env values are encrypted in the application before they reach the database (ROADMAP
 // section 7): AES-256-GCM with a random 12-byte nonce per value, and `app_id:key` as
@@ -34,6 +36,21 @@ export function parseEncryptionKey(base64: string): KeyObject | null {
   const bytes = Buffer.from(base64, "base64");
   return bytes.length === ENCRYPTION_KEY_BYTES ? createSecretKey(bytes) : null;
 }
+
+/**
+ * `LIMAN_ENCRYPTION_KEY` in a config schema: validated and parsed once at startup. Shared by
+ * the API, which encrypts env values, and the worker, which decrypts them.
+ */
+export const encryptionKeySchema = base64KeySchema(ENCRYPTION_KEY_BYTES).transform(
+  (value, ctx): KeyObject => {
+    const key = parseEncryptionKey(value);
+    if (!key) {
+      ctx.addIssue({ code: "custom", message: "Must be base64 encoding exactly 32 bytes" });
+      return z.NEVER;
+    }
+    return key;
+  },
+);
 
 /** Decryption failed: wrong key, tampered value, or a value moved to another row. */
 export class EnvDecryptError extends Error {

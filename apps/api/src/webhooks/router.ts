@@ -1,11 +1,10 @@
-import type { Database } from "@liman/db";
+import { safeError, type Database } from "@liman/db";
 import { BUILD_CANCEL_TTL_SECONDS, buildCancelKey } from "@liman/shared";
 import express, { Router, type Request, type Response } from "express";
 import type { Redis } from "ioredis";
 import type { Config } from "../config/index.js";
 import type { PipelineQueue } from "../queue.js";
 import { sendError } from "../routes/helpers.js";
-import { safeError } from "../safe-error.js";
 import {
   deliveryIdSchema,
   eventNameSchema,

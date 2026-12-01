@@ -4,6 +4,7 @@ import {
   apps,
   builds,
   createDb,
+  createEnvCipher,
   deployments,
   githubInstallations,
   runMigrations,
@@ -12,6 +13,7 @@ import {
 } from "@liman/db";
 import type { BuildStatus } from "@liman/shared";
 import { eq, sql } from "drizzle-orm";
+import { createSecretKey, randomBytes } from "node:crypto";
 
 export const PG_IMAGE = "postgres:18.6-alpine";
 export const REDIS_IMAGE = "redis:8.10.3-alpine";
@@ -41,6 +43,9 @@ export async function truncateAll(client: DbClient): Promise<void> {
     sql`truncate users, sessions, github_installations, apps, env_vars, builds, build_logs, deployments, webhook_deliveries cascade`,
   );
 }
+
+/** Encrypts and decrypts env values in tests; a fresh random key per test run. */
+export const testEnvCipher = createEnvCipher(createSecretKey(randomBytes(32)));
 
 let counter = 0;
 

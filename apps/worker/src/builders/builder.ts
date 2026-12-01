@@ -15,6 +15,11 @@ export interface BuildSpec {
     /** Stable repository ID; the name is looked up at build time (it can change). */
     readonly repoId: number;
   };
+  /**
+   * Values to mask in the output besides the builder's own tokens: the app's env values.
+   * Masked before a long line is cut, so a value on the cut point is not half shown.
+   */
+  readonly maskSecrets: readonly string[];
 }
 
 export interface BuildHooks {
