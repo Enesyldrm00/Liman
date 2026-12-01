@@ -9,6 +9,7 @@ import { createDockerDeployer } from "./deployers/docker.js";
 import { createCancelFlags } from "./jobs/cancel-flags.js";
 import { startMaintenance, type PipelineQueue } from "./jobs/maintenance.js";
 import { startPipelineWorker } from "./jobs/processor.js";
+import { reconcileApps } from "./jobs/reconcile.js";
 import { createLogger } from "./logger.js";
 import { createBuildLogs } from "./logs/writer.js";
 import { DEFAULT_TIMING } from "./pipeline/run-build.js";
@@ -91,6 +92,22 @@ logger.info(
   { nodeEnv: config.nodeEnv, concurrency: config.concurrency, registry: config.registryHost },
   "worker started",
 );
+
+// Startup reconcile (ROADMAP section 9): runs once, beside the job processing; the per-app
+// deploy lock keeps it away from deploys that are under way.
+reconcileApps({
+  db: dbClient.db,
+  pool: dbClient.pool,
+  deployer,
+  envCipher: createEnvCipher(config.encryptionKey),
+  logger,
+})
+  .then((summary) => {
+    logger.info(summary, "startup reconcile done");
+  })
+  .catch((error: unknown) => {
+    logger.error({ errorMessage: (error as Error).message }, "startup reconcile failed");
+  });
 
 let shuttingDown = false;
 async function shutdown(signal: string): Promise<void> {

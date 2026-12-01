@@ -76,6 +76,29 @@ export async function acquireAppLock(
 }
 
 /**
+ * Takes the deploy lock of `appId` if it is free right now; null when another worker
+ * holds it. The startup reconcile skips such an app: its deploy is under way.
+ */
+export async function tryAcquireAppLock(
+  pool: DbClient["pool"],
+  appId: string,
+): Promise<AppLock | null> {
+  const controller = new AbortController();
+  try {
+    return await acquireAppLock(pool, appId, {
+      signal: controller.signal,
+      onWait: () => {
+        controller.abort("shutdown");
+      },
+      pollMs: 0,
+    });
+  } catch (error) {
+    if (error instanceof AbortedError) return null;
+    throw error;
+  }
+}
+
+/**
  * True when nobody holds the deploy lock of `appId` right now. The reaper uses it: a
  * `pending` rollback whose app lock is free has no worker deploying it.
  */
