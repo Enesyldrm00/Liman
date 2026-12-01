@@ -3,19 +3,24 @@
 entryPoints:
   web:
     address: ":80"
+  # Dashboard and API (ROADMAP 1.5, park item from the 0.11 audit). Traefik is also on
+  # liman-apps, so user apps could reach this port: the router on it (labels in
+  # infra/compose/compose.yaml) only lets liman-internal in. The worker asks the API whether
+  # a new route is loaded. Compose publishes the port on 127.0.0.1 only.
+  traefik:
+    address: ":8080"
 
-# Dashboard on the internal "traefik" entry point (:8080).
-# Compose publishes it only on 127.0.0.1.
+# Not `insecure`: that would serve the API on :8080 to everyone who can reach the port.
 api:
   dashboard: true
-  insecure: true
 
 providers:
   # Liman's own services are discovered from container labels.
   docker:
     exposedByDefault: false
     network: liman-internal
-  # User apps get one file each in this directory (Phase 1, ADR-0008).
+  # User apps get one file each in this directory (Phase 1, ADR-0008). The worker writes
+  # them into a volume shared with this container.
   file:
     directory: /traefik/dynamic
     watch: true

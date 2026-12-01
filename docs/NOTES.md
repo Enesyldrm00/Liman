@@ -114,6 +114,39 @@ Faz özetleri ve mülakat hazırlığı. Alt bölüm notları önce "Taslak notl
   - Webhook'un iptal ettiği kuyruktaki build'in açık akışı ancak heartbeat ile (15–20 sn) kapanıyor. Park alanı önerisi: commit'ten sonra `end` yayınlamak.
   - `EventSource` 401/404/429'da yeniden denemiyor; panel yalnızca "Disconnected" gösteriyor.
 
+### 1.5 — kaldığımız yer
+
+Dal: `feat/1.5-deploy`, issue #37. PR açılmadı.
+
+**Bitenler** (worker ve API testleri yeşil; `DockerDeployer`'ın gerçek daemon testi bir Linux konteynerinde 3 kez geçti):
+- [x] Konteyner: `liman-app-<appId>-<deploymentId>`, `liman-apps`, env çözülüyor ve `PORT` ekleniyor, 256 MB (swap yok), 0.5 CPU, 256 pids, privileged yok, `no-new-privileges`. Docker'a CLI yerine Engine API ile gidiliyor; env JSON gövdede taşınıyor, komut satırına girmiyor. DNS etiketi 63 karakteri geçemediği için sağlık kontrolü ve Traefik kısa bir takma ad kullanıyor: `d-<deploymentId>`.
+- [x] Worker'da sağlık kontrolü: 2 sn'de bir istek, art arda 3 yanıt 200–399 aralığında olmalı, yönlendirme izlenmiyor.
+- [x] Erken çıkış: konteyner önce `restart: no` ile açılıyor, sağlıklı olunca `unless-stopped` yapılıyor. Böylece çıkış kodu doğru kalıyor ve son 50 satır build loguna yazılıyor. Bu sorun gerçek daemon testinde yakalandı.
+- [x] Trafik geçişi: Traefik dosyası geçici dosya + `rename` ile yazılıyor, worker Traefik API'sinden yeni adresin yüklendiğini kontrol ediyor. Eski konteyner (SIGTERM, 25 sn) ancak DB transaction'ından **sonra** durduruluyor; DB kaydı alamazsa route ve konteyner geri alınıyor.
+- [x] Sağlık kontrolü başarısız olursa yeni konteyner siliniyor, eski sürüm çalışmaya devam ediyor, deployment ve build `failed` oluyor.
+- [x] `active`/`superseded`/`succeeded` tek transaction'da.
+- [x] Advisory lock ve eskime kontrolü (senaryo 3 ve 4). `startDeploy` uygulamanın `active` olmasını şart koşuyor; uygulama kilit altında yeniden okunuyor.
+- [x] `GET/POST /api/apps/:id/deployments`: rollback/redeploy, `deploy` işi, uygulama başına aynı anda tek istek (409).
+- [x] `cleanup-app` işi: önce konteynerler ve route, en son uygulama satırı.
+- [x] Kickoff kararları: env'in toplamı en fazla 1 MB; `apps.env_changed_at` alanı (migration 0001); takılan rollback/redeploy kayıtları için reconciler (30 sn) ve zaman aşımı (5 dk, kilit boşsa); startup reconcile.
+
+**Kalanlar:**
+- [ ] Panel: deploy geçmişi, "Bu sürüme dön" düğmesi, env değişince "Yeniden deploy et" uyarısı (`envChangedAt` > aktif deployment'ın `createdAt`'i).
+- [ ] Traefik panelini kapatma (commit'lendi ama denenmedi): API, `traefik` entrypoint'inde `ipAllowList` ile yalnızca `liman-internal`'a (sabit alt ağ `10.89.0.0/24`) açık; `api.insecure` kaldırıldı. Denenecekler: worker'dan `http://traefik:8080/api/version` → 200; `liman-apps`'teki bir konteynerden → 403; host'tan `127.0.0.1:8080/dashboard/` hangi kaynak IP ile geliyor (host erişimi kapanmış olabilir).
+- [ ] Dinamik dizin artık `traefik-dynamic` adlı bir volume (worker yazıyor, Traefik salt okuyor); `infra/traefik/dynamic/` silindi. Gerçek stack'te denenmedi.
+- [ ] ADR-0008 (Traefik file provider, Engine API, takma ad, iki aşamalı geçiş) ve ADR-0009 (env yalnızca çalışma zamanında, rollback env'i geri almaz).
+- [ ] Bölüm 7'ye `env_changed_at` ve 1 MB sınırı, Bölüm 15'e `TRAEFIK_API_URL` (+ `.env.example`) eklenecek.
+- [ ] Gerçek stack'te uçtan uca deneme: push → yayında; sağlık kontrolü bozuk commit → eski sürüm ayakta; rollback.
+- [ ] Bu bölümün NOTES notları, inceleme ve güvenlik denetimi, PR.
+
+**Ağ sorunu (stack şu an kalkmıyor):**
+- `dev.Dockerfile` build'inde `apk add` adımı exit code 2 ile düşüyor ya da asılı kalıyor (`APKINDEX.tar.gz: v2 database format error`, `unable to select packages`, ~590 sn bekleme). Çalışan konteynerler internete çıkabiliyor (smee istemcisi smee.io'ya bağlıydı), yani sorun yalnızca build sırasında: BuildKit'in ağı/DNS'i ya da Alpine mirror'ı.
+- Bu yüzden `/traefik/dynamic` oluşturmayı `apk` satırından ayrı bir `RUN` satırına taşıdım: `apk` katmanı önbellekten gelsin ve imaj ağ olmadan kurulabilsin diye. Değişiklik **kalıcı** kalabilir; davranış aynı, ayrı satır sadece bir katman ekliyor. Yine de ağ düzelince tek satırda birleştirmek istersen sorun yok, bu bir tercih meselesi.
+- `compose down` sırasında `liman-webhooks` ağı "Resource is still in use" dedi; muhtemelen `webhooks` profilindeki smee konteyneri tutuyor ve profilsiz `down` onu kapatmıyor. Kapatmak için `--profile webhooks down` gerekiyor.
+- smee üzerinden gelen 3 webhook 202 aldı; neden yok sayıldıkları henüz kontrol edilmedi (dal silme, eşleşen uygulama yok, `already_built` gibi nedenler olabilir; API logunda `reason` alanına bakılacak).
+
+**Yarın ilk adım:** Ağ sorununu çöz (ör. `docker build --network host` ya da Docker Desktop DNS ayarı, Alpine mirror'ını değiştirmek) → `docker compose --profile webhooks down` → `pnpm stack:up` → Traefik API erişimini üç yerden dene (worker, `liman-apps`, host) → 3 webhook'un 202 nedenine bak → panel kutucuğuna geç.
+
 ## Faz 0 — İskelet · `v0.1.0`
 
 Faz 0'ın sonunda Liman'da henüz build ya da deploy yok. Bu fazda bunların duracağı zemin kuruldu: monorepo, ortak paket, yerel compose ortamı, veritabanı şeması, yapılandırma ve loglama, GitHub App, giriş ve oturum, kurulumlar ve repo listesi, panel iskeleti, CI ve dokümantasyon. `pnpm stack:up` ile bütün servisler ayağa kalkıyor. GitHub ile giriş yapınca App kurulup panelde repolar listeleniyor. İzin listesinde olmayan bir hesap giremiyor. Bütün bunlar CI'da 372 testle kontrol ediliyor.
