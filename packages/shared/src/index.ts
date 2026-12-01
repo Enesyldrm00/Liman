@@ -2,6 +2,7 @@ export * from "./apps.js";
 export * from "./auth.js";
 export * from "./builds.js";
 export * from "./config.js";
+export * from "./deployments.js";
 export * from "./env.js";
 export * from "./errors.js";
 export * from "./github.js";
