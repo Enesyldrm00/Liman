@@ -192,6 +192,44 @@ Faz özetleri ve mülakat hazırlığı. Alt bölüm notları önce "Taslak notl
   - Env hata mesajında geçersiz karakteri göstermek.
   - `.env` yapıştırıp toplu içe aktarma.
 
+### 1.6 Testler, ölçüm, demo
+
+- **Bölüm 14 senaryo denetimi:** Zorunlu birim ve entegrasyon senaryolarının hepsinin testi 1.1–1.5'te yazılmıştı; eksik çıkmadı, yeni test eklenmedi. Nerede olduklarını aşağıdaki tablo gösteriyor.
+
+  | Senaryo | Test |
+  |---|---|
+  | Subdomain geçerli/geçersiz/rezerve | `packages/shared/src/subdomain.test.ts` |
+  | HMAC: doğru, yanlış, eksik başlık, farklı uzunluk | `apps/api/src/webhooks/signature.test.ts` |
+  | Şifreleme: gidiş-dönüş, AAD, sürüm öneki | `packages/db/src/crypto.test.ts` |
+  | Log: `\r`, uzun satır, maskeleme | `apps/worker/src/logs/lines.test.ts`, `writer.test.ts` |
+  | Geçersiz imza → 401, kayıt yok; yanlış dal → 202; aynı delivery → tek build | `apps/api/src/webhooks/webhook.test.ts` |
+  | Mutlu yol, tek aktif deployment | `apps/worker/src/pipeline/run-build.test.ts` ("happy path") |
+  | Senaryo 1, 2, 3, 4 | `webhook.test.ts`, `run-build.test.ts`, `jobs.test.ts`, `transitions.test.ts` |
+  | Zaman aşımı → `failed` | `run-build.test.ts` ("fails with 'timeout'") |
+  | Sağlık kontrolü başarısız → eski deployment aktif | `run-build.test.ts`, `run-deployment.test.ts`, `deployers/docker.test.ts` |
+  | Worker kaybı → reaper; kuyruğa eklenmemiş build → reconciler | `apps/worker/src/jobs/jobs.test.ts` |
+  | SSE: boşluk/çift yok, `Last-Event-ID` | `apps/api/src/routes/builds.test.ts` |
+  | Origin hatalı POST → 403 | `apps/api/src/routes/apps.test.ts`, `auth.test.ts` |
+
+- **`liman-sample-app` senaryoları etiket:** `good`, `good-next`, `bad-health`, `bad-build` ve `crash` main'in dışında birer commit. Etiket seçildi, çünkü SHA'sı değişmiyor; e2e ve demo her seferinde aynı commit'i kullanıyor. Worker SHA'yı doğrudan çektiği için commit'in main'de olması gerekmiyor; bir etiketten erişilebilmesi yetiyor. `good-next`, güncellemeyi ölçmek için ikinci sağlam sürüm.
+- **e2e betiği (`scripts/e2e`, `pnpm e2e`):**
+  - Gerçek push yerine **imzalı sahte webhook** gönderiyor. Clone, build, registry, konteyner ve Traefik gerçek.
+  - API'yi panelin kullandığı gibi kullanıyor: `liman_session` çerezi ve her yazmada panelin `Origin`'i. Yanıtlar `@liman/shared` şemalarıyla doğrulanıyor.
+  - **Neden her çalışmada yeni uygulama?** Tekrar koruması (1.2) aynı uygulamada aynı commit'i push'tan bir kez build ediyor. Sabit etiketlerle ikinci çalışma hiç build açmazdı. Elenenler: DB'den build'leri silmek (ürünün korumasını arkadan dolanmak olurdu) ve her seferinde sample repoya yeni commit push etmek (başka repoya otomatik push).
+  - **Neden ayrı dal (`e2e`)?** Senaryo 9: aynı repo ve daldaki her uygulama push'u build ediyor. `main`'e bağlı gerçek bir uygulama da bozuk senaryo commit'lerini build ederdi. Betik, aynı dalda `e2e-` önekli olmayan bir uygulama görürse çalışmayı reddediyor.
+  - Node, Windows'ta `*.localhost`'u çözemiyor (`ENOTFOUND`). Tarayıcılar bunu kendileri çözüyor. Betik `node:http`'ye özel bir `lookup` veriyor; `Host` başlığı doğru kalıyor.
+  - Başarısız deploy denenirken uygulamaya 250 ms'de bir istek atılıyor; eski sürümün hepsine cevap vermesi şart.
+- **Canlı sonuçlar (2026-12-02):**
+  - `pnpm e2e` 123 sn'de geçti. `bad-health`, `crash` ve `bad-build` denenirken eski sürüm 286 isteğin 286'sına cevap verdi. Rollback çalıştı. Art arda iki push'ta ilk build `cancelled` oldu ve hiç deployment almadı.
+  - `pnpm e2e --measure` (10 tur, 277 sn): build ortancası **13.1 sn** (20 build, 10.8–13.8), push'tan yayına ortanca **11.1 sn** (10 push, 10.7–13.7). Değerler 11 ve 13 sn civarında iki kümede toplanıyor. En olası sebep, sağlık kontrolünün 2 sn arayla art arda 3 yanıt istemesi.
+  - Worker build ortasında `docker kill` ile öldürüldü ve yeniden başlatıldı. Build 67 sn sonra `failed (building): worker lost` oldu (heartbeat 60 sn + reaper'ın dakikalık turu).
+- **Ölçümün sınırı:** Push'tan yayına süresi webhook'un gönderildiği andan başlıyor; GitHub ve smee gecikmesi dahil değil. 1.5'teki gerçek push denemesi ~10 sn'ydi, yani fark küçük. Ölçümler Windows + Docker Desktop'ta, temel imaj önceden çekilmişken yapıldı; VPS'te Faz 4'te yeniden ölçülecek.
+- **Senin yapacakların:** 2 dakikalık demo videosu ve panel ekran görüntüleri. README'de yerleri `<!-- Demo video ... -->` yorumunda. Demo akışı e2e tablosuyla aynı: push → canlı log → yayında → `bad-health` → eski sürüm ayakta → rollback.
+- **Kırılgan noktalar:**
+  - e2e CI'da çalışmıyor; gerçek stack, GitHub App ve oturum çerezi istiyor. Kırılırsa ancak elle çalıştırınca fark edilir.
+  - Oturum çerezi `.env`'de düz metin duruyor (git'e girmiyor). Çıkış yapınca geçersiz oluyor.
+  - Silinen e2e uygulamalarının imajları registry'de birikiyor; temizliği Faz 3'te.
+
 ## Faz 0 — İskelet · `v0.1.0`
 
 Faz 0'ın sonunda Liman'da henüz build ya da deploy yok. Bu fazda bunların duracağı zemin kuruldu: monorepo, ortak paket, yerel compose ortamı, veritabanı şeması, yapılandırma ve loglama, GitHub App, giriş ve oturum, kurulumlar ve repo listesi, panel iskeleti, CI ve dokümantasyon. `pnpm stack:up` ile bütün servisler ayağa kalkıyor. GitHub ile giriş yapınca App kurulup panelde repolar listeleniyor. İzin listesinde olmayan bir hesap giremiyor. Bütün bunlar CI'da 372 testle kontrol ediliyor.
