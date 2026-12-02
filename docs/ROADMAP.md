@@ -291,7 +291,7 @@ Bütün `id` alanları UUID'dir. Zaman alanları `timestamptz` tipindedir.
 | `users` | id, github_id (bigint), login, avatar_url, created_at, last_login_at | `github_id` unique |
 | `sessions` | id, user_id → users, token_hash, created_at, expires_at, last_seen_at | `token_hash` unique · user silinince cascade |
 | `github_installations` | id, installation_id (bigint), owner_id → users, account_login, account_type, suspended_at, created_at | `installation_id` unique |
-| `apps` | id, owner_id → users, installation_ref → github_installations, name, subdomain, repo_id (bigint), repo_full_name, branch, port, health_path, status (`active`/`deleting`), created_at, updated_at | `subdomain` unique · index (repo_id, branch) |
+| `apps` | id, owner_id → users, installation_ref → github_installations, name, subdomain, repo_id (bigint), repo_full_name, branch, port, health_path, status (`active`/`deleting`), created_at, updated_at, env_changed_at (1.5; env en son ne zaman değişti, ADR-0009) | `subdomain` unique · index (repo_id, branch) |
 | `env_vars` | id, app_id → apps, key, value_enc, updated_at | (app_id, key) unique · cascade |
 | `builds` | id, app_id → apps, trigger (`push`/`manual`), commit_sha, commit_message, commit_author, delivery_id, status, failed_stage, error_message, image_ref, queued_at, started_at, finished_at, heartbeat_at | index (app_id, queued_at desc) · aktif durumlar için kısmi index · cascade |
 | `build_logs` | build_id → builds, seq, stream (`stdout`/`stderr`/`system`), line, ts | PK (build_id, seq) · cascade |
@@ -317,7 +317,7 @@ Bütün `id` alanları UUID'dir. Zaman alanları `timestamptz` tipindedir.
 
 - Anahtar biçimi: büyük harf, rakam ve alt çizgi; rakamla başlamaz.
 - Rezerve anahtarlar: `PORT` ve `LIMAN_` ile başlayanlar.
-- En fazla 100 değişken; değer başına en fazla 32 KB.
+- En fazla 100 değişken; değer başına en fazla 32 KB; toplam en fazla 1 MB (1.5, ADR-0009: daha büyük bir env ile konteyner başlamaz).
 
 ---
 
@@ -920,6 +920,7 @@ Ayrı repo, basit bir Node HTTP sunucusu:
 | `DEPLOY_HEALTH_TIMEOUT_SECONDS` | 60 | |
 | `BUILDER` / `DEPLOYER` | docker / docker | Faz 2'de `buildah-job` / `kubernetes` |
 | `TRAEFIK_DYNAMIC_DIR` | /traefik/dynamic | Faz 1 |
+| `TRAEFIK_API_URL` | http://traefik-internal:8080 | Faz 1; worker yeni rotanın yüklendiğini buradan kontrol eder, yalnızca `liman-internal`'dan erişilebilir (ADR-0008) |
 | `APP_DEFAULT_MEMORY_MB` / `APP_DEFAULT_CPUS` | 256 / 0.5 | Faz 1 |
 
 ---
