@@ -219,12 +219,38 @@ Faz özetleri ve mülakat hazırlığı. Alt bölüm notları önce "Taslak notl
   - **Neden ayrı dal (`e2e`)?** Senaryo 9: aynı repo ve daldaki her uygulama push'u build ediyor. `main`'e bağlı gerçek bir uygulama da bozuk senaryo commit'lerini build ederdi. Betik, aynı dalda `e2e-` önekli olmayan bir uygulama görürse çalışmayı reddediyor.
   - Node, Windows'ta `*.localhost`'u çözemiyor (`ENOTFOUND`). Tarayıcılar bunu kendileri çözüyor. Betik `node:http`'ye özel bir `lookup` veriyor; `Host` başlığı doğru kalıyor.
   - Başarısız deploy denenirken uygulamaya 250 ms'de bir istek atılıyor; eski sürümün hepsine cevap vermesi şart.
-- **Canlı sonuçlar (2026-12-02):**
-  - `pnpm e2e` 123 sn'de geçti. `bad-health`, `crash` ve `bad-build` denenirken eski sürüm 286 isteğin 286'sına cevap verdi. Rollback çalıştı. Art arda iki push'ta ilk build `cancelled` oldu ve hiç deployment almadı.
-  - `pnpm e2e --measure` (10 tur, 277 sn): build ortancası **13.1 sn** (20 build, 10.8–13.8), push'tan yayına ortanca **11.1 sn** (10 push, 10.7–13.7). Değerler 11 ve 13 sn civarında iki kümede toplanıyor. En olası sebep, sağlık kontrolünün 2 sn arayla art arda 3 yanıt istemesi.
+- **Canlı sonuçlar (2026-12-02, incelemeden sonraki koşu):**
+  - `pnpm e2e` 122 sn'de geçti.
+    - `good-next`, `good`'un yerine geçerken 43 isteğin 43'ü cevap aldı (40'ı eskiden, 3'ü yeniden).
+    - `bad-health` ve `crash` reddedilirken 269 isteğin hepsine eski sürüm cevap verdi; ikisinin deployment satırı da `failed`.
+    - `bad-build` için deployment açılmadı.
+    - Rollback'ten sonra tek aktif deployment rollback'in kendisi, `good-next` ise `superseded`.
+    - Art arda iki push'ta ilk build `cancelled` oldu ve hiç deployment almadı.
+  - `pnpm e2e --measure` (10 tur, 281 sn):
+    - İlk deploy ortancası **12.8 sn** (10.8–15.2).
+    - Güncelleme ortancası **11.2 sn** (10.7–15.3).
+    - Push'tan yayına ortanca **11.2 sn** (10.6–15.1).
+    - Aralıklar iç içe; ilk deploy'un neden biraz daha yavaş olduğu ölçülmedi.
+    - İlk koşudaki "sağlık kontrolü yüzünden iki küme" açıklaması incelemede yanlış çıktı ve kaldırıldı.
+  - Webhook yanıtı p95 **19 ms** (1.2'deki entegrasyon testi, 50 push).
   - Worker build ortasında `docker kill` ile öldürüldü ve yeniden başlatıldı. Build 67 sn sonra `failed (building): worker lost` oldu (heartbeat 60 sn + reaper'ın dakikalık turu).
+- **İnceleme ve denetimin yakaladıkları (düzeltildi):**
+  - README "kesinti yok" diyordu ama istekler yalnızca bozuk sürüm denenirken sayılıyordu. Artık gerçek geçiş sırasında da sayılıyor.
+  - Rollback ve bozuk deploy'larda deployment satırları doğrulanmıyordu.
+  - Webhook'un `builds: 0` yanıtı (tekrar koruması) beş dakikalık bir zaman aşımı olarak görünürdü; artık hemen hata.
+  - Tek bir 5xx ya da kopan bağlantı bütün koşuyu bitiriyordu; artık bekleme sürüyor.
+  - Betiğin build bekleme süresi worker'ınkinden kısaydı (5 dk < 600 sn + 60 sn).
+  - **Güvenlik:**
+    - `LIMAN_PUBLIC_URL` localhost değilse `https` zorunlu; çerez düz metin gitmesin.
+    - `.env` artık `process.env`'e yüklenmiyor.
+    - `git ls-remote` yalnızca PATH ve HOME gibi değişkenlerle, istem kapalı ve 30 sn zaman aşımıyla çalışıyor.
+    - README ve `.env.example` çerezin nasıl korunacağını anlatıyor.
 - **Ölçümün sınırı:** Push'tan yayına süresi webhook'un gönderildiği andan başlıyor; GitHub ve smee gecikmesi dahil değil. 1.5'teki gerçek push denemesi ~10 sn'ydi, yani fark küçük. Ölçümler Windows + Docker Desktop'ta, temel imaj önceden çekilmişken yapıldı; VPS'te Faz 4'te yeniden ölçülecek.
-- **Senin yapacakların:** 2 dakikalık demo videosu ve panel ekran görüntüleri. README'de yerleri `<!-- Demo video ... -->` yorumunda. Demo akışı e2e tablosuyla aynı: push → canlı log → yayında → `bad-health` → eski sürüm ayakta → rollback.
+- **Demo videosu ve ekran görüntüleri:** Enes'in kararıyla (2026-12-02) yapılmıyor. README'deki yer tutucu kaldırıldı. Projeyi anlatan kanıt e2e çıktısı ve ölçümler.
+- **Elle build eksik:** ROADMAP §10'daki `POST /api/apps/:id/builds` hiç yazılmadı (hiçbir alt bölüm kutucuğunda yoktu). Sonuçları:
+  - Yeni bir uygulama ancak ilk push'ta deploy oluyor.
+  - Geçici bir hatayla düşen build aynı commit için yeniden denenemiyor.
+  - README'nin "Known limitations" bölümüne yazıldı.
 - **Kırılgan noktalar:**
   - e2e CI'da çalışmıyor; gerçek stack, GitHub App ve oturum çerezi istiyor. Kırılırsa ancak elle çalıştırınca fark edilir.
   - Oturum çerezi `.env`'de düz metin duruyor (git'e girmiyor). Çıkış yapınca geçersiz oluyor.

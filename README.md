@@ -9,13 +9,11 @@ A small self-hosted PaaS: push to GitHub, Liman builds the image, deploys it and
 ## What it does
 
 - **Push to deploy.** A push to the configured branch reaches Liman as a signed GitHub webhook. Liman clones that exact commit, builds the repository's `Dockerfile`, pushes the image to its registry and starts it.
-- **No downtime and no bad releases.** The new version gets traffic only after its own health check passes three times in a row. If it fails, crashes or does not build, the old version keeps serving.
+- **No failed requests on a deploy, and no bad releases.** The new version gets traffic only after its own health check passes three times in a row, and the old one is stopped only after the switch. If the new one fails, crashes or does not build, the old version keeps serving. The end-to-end run checks both (see [Measurements](#measurements)).
 - **Live build logs** in the panel, streamed over SSE, with secrets masked.
 - **Deploy history, rollback and redeploy.** Rolling back deploys an earlier image by digest, without building again.
 - **Encrypted environment variables**, given to the app only at runtime (AES-256-GCM, never in the image or the build).
 - **Safe under concurrency.** Quick pushes, cancels, crashed workers and lost queue jobs end in a well-defined state (see [Design highlights](#design-highlights)).
-
-<!-- Demo video and panel screenshots: add the links here (docs/images/). -->
 
 ## How it works
 
@@ -61,22 +59,23 @@ PostgreSQL is the source of truth for every state change; Redis carries the job 
 
 ## Measurements
 
-Every number comes from a real run on the local stack; the method is below the table.
+Every number comes from a real measurement; the source and method of each is below the table.
 
-| Measurement                                       | Median      | Range         | Samples      |
-| ------------------------------------------------- | ----------- | ------------- | ------------ |
-| Build time (clone, build, push, deploy)           | 13.1 s      | 10.8 – 13.8 s | 20 builds    |
-| Push to live (webhook sent → new release answers) | 11.1 s      | 10.7 – 13.7 s | 10 pushes    |
-| Webhook response time                             | 19 ms (p95) | —             | 50 pushes    |
-| Requests failed while a broken release was tried  | 0           | —             | 286 requests |
+| Measurement                                        | Median      | Range         | Samples      |
+| -------------------------------------------------- | ----------- | ------------- | ------------ |
+| Build time, first deploy of an app                 | 12.8 s      | 10.8 – 15.2 s | 10 builds    |
+| Build time, update of a running app                | 11.2 s      | 10.7 – 15.3 s | 10 builds    |
+| Push to live (webhook sent → new release answers)  | 11.2 s      | 10.6 – 15.1 s | 10 pushes    |
+| Failed requests while switching to a new version   | 0           | —             | 43 requests  |
+| Failed requests while a broken version was refused | 0           | —             | 269 requests |
+| Webhook response time                              | 19 ms (p95) | —             | 50 pushes    |
 
-Measured on 2026-12-02: Windows 11, Docker Desktop, AMD Ryzen 7 8845HS, 32 GB RAM; the sample app is a small Node server on `node:26-alpine`, base image already pulled.
+Local stack, 2026-12-02: Windows 11, Docker Desktop, AMD Ryzen 7 8845HS, 32 GB RAM; the sample app is a small Node server on `node:26-alpine`, base image already pulled.
 
-- **Build time**: `finished_at − started_at` of each build as the API reports it, so it covers clone, image build, push to the registry and the deploy with its health check. Median of all builds over 10 rounds of the sample app.
-- **Push to live**: from sending the signed webhook to the first response from the new release, while the previous release is serving; polled every 100 ms. GitHub's and smee's delivery delay are not included. Median of 10 pushes.
-- **Webhook response time**: p95 over 50 pushes in the integration test (`apps/api/src/webhooks/webhook.test.ts`).
-- **Failed requests**: `pnpm e2e` asks the app for its release every 250 ms while the `bad-health`, `crash` and `bad-build` commits are tried; the previous release answered all of them.
-- Build and push-to-live are `pnpm e2e --measure`; build times cluster around 11 s and 13 s, most likely because the health check probes every 2 s and needs three answers in a row.
+- **Build time** (`pnpm e2e --measure`, 10 rounds, a fresh app each): `finished_at − started_at` as the API reports it, so it covers clone, image build, push to the registry and the deploy with its health check. The first deploy is the app's first push; the update is the next push while the first version serves.
+- **Push to live** (same rounds): from sending the signed webhook to the first response from the new release, polled every 100 ms. GitHub's and smee's delivery delay are not included.
+- **Failed requests** (`pnpm e2e`): the app is asked for its release every 250 ms while `good-next` replaces `good`, and while the `bad-health` and `crash` deploys are tried and refused. Every request was answered by the old or the new release.
+- **Webhook response time**: p95 over 50 pushes in the integration test (`apps/api/src/webhooks/webhook.test.ts`), against Postgres and Redis in containers.
 
 ## Status
 
@@ -96,6 +95,7 @@ Accepted on purpose and recorded in ADRs; Phase 2 removes the first two.
 - The worker builds through the host's Docker socket, which is root-equivalent on the host. Only allow-listed users can deploy ([ADR-0006](docs/adr/0006-docker-socket-riski.md); Phase 2: rootless Buildah in user namespaces).
 - One node, no high availability. No build cache: every build starts from scratch.
 - A rollback restores the image, not the environment variables ([ADR-0009](docs/adr/0009-env-calisma-zamaninda.md)).
+- No manual build yet (`POST /api/apps/:id/builds` in the roadmap): a new app deploys on its first push after it is created, and a commit whose build failed for a passing reason (say, the registry was down) builds again only with a new commit.
 
 ## Requirements
 
@@ -145,21 +145,21 @@ Sign-in, repository access and webhooks go through a GitHub App. For development
 
 `pnpm e2e` drives the running stack the way a user would: it creates a throwaway app (`e2e-xxxxxx`) for [liman-sample-app](https://github.com/Enesyldrm00/liman-sample-app), sends **signed fake push webhooks** for known commits, watches builds through the API and asks the deployed app which release it serves. Clone, build, registry, containers and Traefik are all real; only the push is simulated, so the run does not depend on GitHub delivering a webhook. Each app is deleted at the end (`--keep` leaves them running).
 
-| Step                     | Sample app tag      | Expected                                                                   |
-| ------------------------ | ------------------- | -------------------------------------------------------------------------- |
-| Good commit              | `good`              | `succeeded`, serves `good`, exactly one active deployment                  |
-| Second good commit       | `good-next`         | replaces it                                                                |
-| Health check answers 500 | `bad-health`        | `failed (deploying)`; `good-next` answers every request during the attempt |
-| Exits on start           | `crash`             | `failed (deploying)`; old version keeps serving                            |
-| Dockerfile fails         | `bad-build`         | `failed (building)`; old version keeps serving                             |
-| Rollback                 | —                   | the first build is live again                                              |
-| Two pushes back to back  | `good`, `good-next` | first `cancelled` and never deployed, second goes live                     |
+| Step                     | Sample app tag      | Expected                                                                     |
+| ------------------------ | ------------------- | ---------------------------------------------------------------------------- |
+| Good commit              | `good`              | `succeeded`, serves `good`, exactly one active deployment                    |
+| Second good commit       | `good-next`         | replaces it; every request during the switch is answered                     |
+| Health check answers 500 | `bad-health`        | `failed (deploying)`, deployment `failed`; `good-next` answers every request |
+| Exits on start           | `crash`             | `failed (deploying)`, deployment `failed`; old version keeps serving         |
+| Dockerfile fails         | `bad-build`         | `failed (building)`, no deployment; old version keeps serving                |
+| Rollback                 | —                   | the first build is the one active deployment, `good-next` superseded         |
+| Two pushes back to back  | `good`, `good-next` | first `cancelled` and never deployed, second goes live                       |
 
 Setup, once:
 
 1. Install the GitHub App on your copy of `liman-sample-app` (with its tags) and give it a branch no real app deploys, `e2e` by default. Every app on a pushed branch builds the commit, so the script refuses to run if another app uses that branch.
-2. In `.env`: `E2E_SAMPLE_REPO=<owner>/liman-sample-app`, and `E2E_SESSION` set to the value of the `liman_session` cookie of a signed-in panel tab (browser dev tools → Application → Cookies). It is a password for your account: keep it in `.env` only and sign out to revoke it.
-3. `pnpm stack:up`, then `pnpm e2e` (about two minutes) or `pnpm e2e --measure [--rounds N]`.
+2. In `.env`: `E2E_SAMPLE_REPO=<owner>/liman-sample-app`, and `E2E_SESSION` set to the value of the `liman_session` cookie of a signed-in panel tab (browser dev tools → Application → Cookies). It is a password for your account: keep it in `.env` only, never on the command line (shell history), in an issue or on screen while recording; it expires after `SESSION_TTL_HOURS`, and signing out revokes it at once. Signing in again issues a new cookie, so copy it again then. The sample repository must be public: the script reads its tags with `git ls-remote` and no credentials.
+3. `pnpm stack:up`, then `pnpm e2e` (about two minutes) or `pnpm e2e --measure [--rounds N]`. The script only talks plain `http` to `localhost`; any other `LIMAN_PUBLIC_URL` must be `https`.
 
 A worker killed mid-build is covered by the integration tests (`apps/worker/src/jobs/jobs.test.ts`) and checked by hand on 2026-12-02: `docker kill liman-worker-1` while a build was in `building`, then `docker start`; the build ended as `failed (building): worker lost` 67 s after the kill.
 
