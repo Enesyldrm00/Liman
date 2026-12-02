@@ -12,16 +12,20 @@ import {
 import { median } from "./wait.js";
 
 // Measurements for the README (ROADMAP section 18). Each round uses a fresh app (the replay
-// guard builds a commit once per app): `good` goes live first, then the `good-next` push is
-// timed while `good` is serving, so the number includes the traffic switch.
+// guard builds a commit once per app): `good` is the app's first deploy, then the `good-next`
+// push is timed while `good` is serving, so that number includes the traffic switch.
 //
-// - Build time: `finished_at - started_at` of every build, as the API reports it: clone,
-//   image build, push to the registry and deploy (a build is `succeeded` once deployed).
+// - Build time: `finished_at - started_at` of a build, as the API reports it: clone, image
+//   build, push to the registry and deploy (a build is `succeeded` once deployed). First
+//   deploys and updates are reported apart: they differ by a couple of seconds.
 // - Push to live: from sending the signed webhook to the first response with the new
 //   release. GitHub's and smee's delivery delay are not included.
+// - Rounds run one after the other; the previous round's cleanup-app job may still be
+//   running at the start of the next one.
 
 export interface Round {
-  buildSeconds: number[];
+  firstDeploySeconds: number;
+  updateSeconds: number;
   pushToLiveSeconds: number;
 }
 
@@ -51,28 +55,43 @@ async function round(h: Harness, n: number): Promise<Round> {
     const pushToLiveSeconds = (performance.now() - start) / 1000;
 
     const second = await succeeded(h, app, "good-next");
-    return { buildSeconds: [buildSeconds(first), buildSeconds(second)], pushToLiveSeconds };
+    return {
+      firstDeploySeconds: buildSeconds(first),
+      updateSeconds: buildSeconds(second),
+      pushToLiveSeconds,
+    };
   } finally {
     await deleteScratchApp(h, app);
   }
 }
 
-export function summarize(rounds: readonly Round[]) {
-  const builds = rounds.flatMap((r) => r.buildSeconds);
-  const pushes = rounds.map((r) => r.pushToLiveSeconds);
+export interface Stat {
+  median: number;
+  min: number;
+  max: number;
+  samples: number;
+}
+
+function stat(values: readonly number[]): Stat {
   return {
-    builds: builds.length,
-    buildMedianSeconds: median(builds),
-    buildMinSeconds: Math.min(...builds),
-    buildMaxSeconds: Math.max(...builds),
-    pushes: pushes.length,
-    pushToLiveMedianSeconds: median(pushes),
-    pushToLiveMinSeconds: Math.min(...pushes),
-    pushToLiveMaxSeconds: Math.max(...pushes),
+    median: median(values),
+    min: Math.min(...values),
+    max: Math.max(...values),
+    samples: values.length,
+  };
+}
+
+export function summarize(rounds: readonly Round[]) {
+  return {
+    firstDeploy: stat(rounds.map((r) => r.firstDeploySeconds)),
+    update: stat(rounds.map((r) => r.updateSeconds)),
+    pushToLive: stat(rounds.map((r) => r.pushToLiveSeconds)),
   };
 }
 
 const s = (value: number) => `${value.toFixed(1)} s`;
+const row = (name: string, x: Stat, unit: string) =>
+  `| ${name} | ${s(x.median)} | ${s(x.min)} – ${s(x.max)} | ${String(x.samples)} ${unit} |`;
 
 export async function runMeasurements(h: Harness, rounds: number): Promise<void> {
   const results: Round[] = [];
@@ -80,7 +99,7 @@ export async function runMeasurements(h: Harness, rounds: number): Promise<void>
     console.log(`\n== round ${String(n)}/${String(rounds)}`);
     const r = await round(h, n);
     console.log(
-      `  builds ${r.buildSeconds.map(s).join(", ")}; push to live ${s(r.pushToLiveSeconds)}`,
+      `  first deploy ${s(r.firstDeploySeconds)}, update ${s(r.updateSeconds)}; push to live ${s(r.pushToLiveSeconds)}`,
     );
     results.push(r);
   }
@@ -90,12 +109,11 @@ export async function runMeasurements(h: Harness, rounds: number): Promise<void>
   console.log(
     `\n== results (${new Date().toISOString().slice(0, 10)}, ${os.platform()}, ${cpu}, ${String(Math.round(os.totalmem() / 2 ** 30))} GB RAM)`,
   );
-  console.log(`| Measurement | Median | Min–max | Samples |`);
+  console.log(`| Measurement | Median | Range | Samples |`);
   console.log(`| --- | --- | --- | --- |`);
   console.log(
-    `| Build time (clone, build, push, deploy) | ${s(sum.buildMedianSeconds)} | ${s(sum.buildMinSeconds)}–${s(sum.buildMaxSeconds)} | ${String(sum.builds)} builds |`,
+    row("Build time, first deploy (clone, build, push, deploy)", sum.firstDeploy, "builds"),
   );
-  console.log(
-    `| Push to live (webhook sent → new release answers) | ${s(sum.pushToLiveMedianSeconds)} | ${s(sum.pushToLiveMinSeconds)}–${s(sum.pushToLiveMaxSeconds)} | ${String(sum.pushes)} pushes |`,
-  );
+  console.log(row("Build time, update (same, plus the traffic switch)", sum.update, "builds"));
+  console.log(row("Push to live (webhook sent → new release answers)", sum.pushToLive, "pushes"));
 }

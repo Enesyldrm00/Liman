@@ -31,21 +31,16 @@ describe("buildSeconds", () => {
 });
 
 describe("summarize", () => {
-  it("takes the medians over all builds and all pushes", () => {
+  it("takes first deploys, updates and pushes apart", () => {
     const sum = summarize([
-      { buildSeconds: [10, 12], pushToLiveSeconds: 14 },
-      { buildSeconds: [9, 30], pushToLiveSeconds: 11 },
-      { buildSeconds: [11, 11], pushToLiveSeconds: 40 },
+      { firstDeploySeconds: 13, updateSeconds: 11, pushToLiveSeconds: 14 },
+      { firstDeploySeconds: 12, updateSeconds: 30, pushToLiveSeconds: 11 },
+      { firstDeploySeconds: 14, updateSeconds: 10, pushToLiveSeconds: 40 },
     ]);
     expect(sum).toEqual({
-      builds: 6,
-      buildMedianSeconds: 11,
-      buildMinSeconds: 9,
-      buildMaxSeconds: 30,
-      pushes: 3,
-      pushToLiveMedianSeconds: 14,
-      pushToLiveMinSeconds: 11,
-      pushToLiveMaxSeconds: 40,
+      firstDeploy: { median: 13, min: 12, max: 14, samples: 3 },
+      update: { median: 11, min: 10, max: 30, samples: 3 },
+      pushToLive: { median: 14, min: 11, max: 40, samples: 3 },
     });
   });
 });
