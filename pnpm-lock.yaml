@@ -399,6 +399,19 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
 
+  scripts:
+    dependencies:
+      '@liman/shared':
+        specifier: workspace:*
+        version: link:../packages/shared
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      tsx:
+        specifier: 4.23.15
+        version: 4.23.15
+
 packages:
 
   '@adobe/css-tools@4.5.0':

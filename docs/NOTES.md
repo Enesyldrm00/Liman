@@ -32,7 +32,7 @@ Faz özetleri ve mülakat hazırlığı. Alt bölüm notları önce "Taslak notl
 - Kurulum olayları (ADR-0021): yalnızca var olan satırlar güncelleniyor; `created` satır açmıyor (ADR-0002). `suspend`/`unsuspend` `suspended_at`'i değiştiriyor, `deleted` uygulaması olmayan satırı siliyor; uygulaması olan satır kalıyor ve askıda gibi işaretleniyor, uygulamalar çalışmaya devam ediyor.
 - smee: compose'da `webhooks` profilli `smee` servisi (`pnpm stack:webhooks`), `smee-client` sabit sürümle. Konteynere `.env`'den yalnızca `SMEE_URL` geçiyor.
 - Ölçüm: testte 50 push'ta p95 **19 ms** (hedef 200 ms; uç yalnızca DB ve Redis'e yazıyor, GitHub'a gitmiyor).
-- Uçtan uca (smee üzerinden, GitHub'ın "redeliver" API'siyle): dal silme push'u imzayı geçip 202 `branch_deleted` aldı; Liman-Mini-Pass `main` için geçici bir uygulamayla gerçek bir push teslimatı tek bir `queued` build ve `build` işi açtı; aynı teslimatın tekrarı `duplicate` döndü. Test uygulaması ve build'i sonra silindi.
+- Uçtan uca (smee üzerinden, GitHub'ın "redeliver" API'siyle): dal silme push'u imzayı geçip 202 `branch_deleted` aldı; Liman reposunun `main` dalı için geçici bir uygulamayla gerçek bir push teslimatı tek bir `queued` build ve `build` işi açtı; aynı teslimatın tekrarı `duplicate` döndü. Test uygulaması ve build'i sonra silindi.
 - **Kırılgan noktalar:**
   - smee.io gövdeyi ayrıştırıp yeniden JSON'a çeviriyor; şimdiye kadar baytlar aynı çıktı ve imza tuttu, ama GitHub kaçışlı bir karakter gönderirse (ör. ` `) lokalde 401 görülebilir. Üretimde GitHub doğrudan API'ye gönderiyor.
   - GitHub'ın "Redeliver"ı aynı delivery kimliğini kullanıyor: tekrar gönderilen teslimat `duplicate` olur. Yeniden denemek için yeni commit gerekir.
@@ -53,7 +53,7 @@ Faz özetleri ve mülakat hazırlığı. Alt bölüm notları önce "Taslak notl
   - Repo adı her build'de ID'den sorgulanıyor. Commit SHA ile tek commit çekiliyor (`--depth 1`) ve `.git` siliniyor.
   - Build kökteki düz (symlink olmayan) `Dockerfile` ile, `--no-cache` ve `liman.app-id` / `liman.build-id` label'larıyla yapılıyor. Digest push çıktısından alınıyor; push'tan sonra lokal imaj siliniyor. Saatte bir build önbelleği ve kullanılmayan Liman imajları temizleniyor.
   - GitHub App kodu `packages/github`'a taşındı; API ve worker ortak kullanıyor.
-- **Gerçek stack'te denendi:** Liman-Mini-Pass `main` için geçici bir uygulama açıldı ve build'i elle `queued` olarak eklendi. Reconciler işi kuyruğa koydu, worker gerçek token ile commit'i çekti ve kökte `Dockerfile` olmadığı için build `failed (cloning)` oldu. Token iptal edildi ve loglarda token yok. Build ve push, testte gerçek daemon ve bir registry konteyneriyle doğrulandı.
+- **Gerçek stack'te denendi:** Liman reposunun `main` dalı için geçici bir uygulama açıldı ve build'i elle `queued` olarak eklendi. Reconciler işi kuyruğa koydu, worker gerçek token ile commit'i çekti ve kökte `Dockerfile` olmadığı için build `failed (cloning)` oldu. Token iptal edildi ve loglarda token yok. Build ve push, testte gerçek daemon ve bir registry konteyneriyle doğrulandı.
 - **İnceleme ve denetimin yakaladıkları:**
   - Bir build'in `RUN` adımları `host.docker.internal` üzerinden host'a yayınlanmış Postgres (sabit parola) ve parolasız Redis'e ulaşabiliyordu. Artık ikisi de parolalı ve host'a yayınlanmıyor (`pnpm stack:up:host-ports` ile açılıyor). Yerel `.env`'e `POSTGRES_PASSWORD` / `REDIS_PASSWORD` eklendi.
   - Worker'a `.env`'in tamamı geçiyordu; artık yalnızca kullandığı değişkenler geçiyor.
@@ -191,6 +191,70 @@ Faz özetleri ve mülakat hazırlığı. Alt bölüm notları önce "Taslak notl
   - `liman-apps`'ten 169.254.169.254'ü `DOCKER-USER` kuralıyla kesmek (VPS öncesi).
   - Env hata mesajında geçersiz karakteri göstermek.
   - `.env` yapıştırıp toplu içe aktarma.
+
+### 1.6 Testler, ölçüm, demo
+
+- **Bölüm 14 senaryo denetimi:** Zorunlu birim ve entegrasyon senaryolarının hepsinin testi 1.1–1.5'te yazılmıştı; eksik çıkmadı, yeni test eklenmedi. Nerede olduklarını aşağıdaki tablo gösteriyor.
+
+  | Senaryo | Test |
+  |---|---|
+  | Subdomain geçerli/geçersiz/rezerve | `packages/shared/src/subdomain.test.ts` |
+  | HMAC: doğru, yanlış, eksik başlık, farklı uzunluk | `apps/api/src/webhooks/signature.test.ts` |
+  | Şifreleme: gidiş-dönüş, AAD, sürüm öneki | `packages/db/src/crypto.test.ts` |
+  | Log: `\r`, uzun satır, maskeleme | `apps/worker/src/logs/lines.test.ts`, `writer.test.ts` |
+  | Geçersiz imza → 401, kayıt yok; yanlış dal → 202; aynı delivery → tek build | `apps/api/src/webhooks/webhook.test.ts` |
+  | Mutlu yol, tek aktif deployment | `apps/worker/src/pipeline/run-build.test.ts` ("happy path") |
+  | Senaryo 1, 2, 3, 4 | `webhook.test.ts`, `run-build.test.ts`, `jobs.test.ts`, `transitions.test.ts` |
+  | Zaman aşımı → `failed` | `run-build.test.ts` ("fails with 'timeout'") |
+  | Sağlık kontrolü başarısız → eski deployment aktif | `run-build.test.ts`, `run-deployment.test.ts`, `deployers/docker.test.ts` |
+  | Worker kaybı → reaper; kuyruğa eklenmemiş build → reconciler | `apps/worker/src/jobs/jobs.test.ts` |
+  | SSE: boşluk/çift yok, `Last-Event-ID` | `apps/api/src/routes/builds.test.ts` |
+  | Origin hatalı POST → 403 | `apps/api/src/routes/apps.test.ts`, `auth.test.ts` |
+
+- **`liman-sample-app` senaryoları etiket:** `good`, `good-next`, `bad-health`, `bad-build` ve `crash` main'in dışında birer commit. Etiket seçildi, çünkü SHA'sı değişmiyor; e2e ve demo her seferinde aynı commit'i kullanıyor. Worker SHA'yı doğrudan çektiği için commit'in main'de olması gerekmiyor; bir etiketten erişilebilmesi yetiyor. `good-next`, güncellemeyi ölçmek için ikinci sağlam sürüm.
+- **e2e betiği (`scripts/e2e`, `pnpm e2e`):**
+  - Gerçek push yerine **imzalı sahte webhook** gönderiyor. Clone, build, registry, konteyner ve Traefik gerçek.
+  - API'yi panelin kullandığı gibi kullanıyor: `liman_session` çerezi ve her yazmada panelin `Origin`'i. Yanıtlar `@liman/shared` şemalarıyla doğrulanıyor.
+  - **Neden her çalışmada yeni uygulama?** Tekrar koruması (1.2) aynı uygulamada aynı commit'i push'tan bir kez build ediyor. Sabit etiketlerle ikinci çalışma hiç build açmazdı. Elenenler: DB'den build'leri silmek (ürünün korumasını arkadan dolanmak olurdu) ve her seferinde sample repoya yeni commit push etmek (başka repoya otomatik push).
+  - **Neden ayrı dal (`e2e`)?** Senaryo 9: aynı repo ve daldaki her uygulama push'u build ediyor. `main`'e bağlı gerçek bir uygulama da bozuk senaryo commit'lerini build ederdi. Betik, aynı dalda `e2e-` önekli olmayan bir uygulama görürse çalışmayı reddediyor.
+  - Node, Windows'ta `*.localhost`'u çözemiyor (`ENOTFOUND`). Tarayıcılar bunu kendileri çözüyor. Betik `node:http`'ye özel bir `lookup` veriyor; `Host` başlığı doğru kalıyor.
+  - Başarısız deploy denenirken uygulamaya 250 ms'de bir istek atılıyor; eski sürümün hepsine cevap vermesi şart.
+- **Canlı sonuçlar (2026-12-02, incelemeden sonraki koşu):**
+  - `pnpm e2e` 122 sn'de geçti.
+    - `good-next`, `good`'un yerine geçerken 43 isteğin 43'ü cevap aldı (40'ı eskiden, 3'ü yeniden).
+    - `bad-health` ve `crash` reddedilirken 269 isteğin hepsine eski sürüm cevap verdi; ikisinin deployment satırı da `failed`.
+    - `bad-build` için deployment açılmadı.
+    - Rollback'ten sonra tek aktif deployment rollback'in kendisi, `good-next` ise `superseded`.
+    - Art arda iki push'ta ilk build `cancelled` oldu ve hiç deployment almadı.
+  - `pnpm e2e --measure` (10 tur, 281 sn):
+    - İlk deploy ortancası **12.8 sn** (10.8–15.2).
+    - Güncelleme ortancası **11.2 sn** (10.7–15.3).
+    - Push'tan yayına ortanca **11.2 sn** (10.6–15.1).
+    - Aralıklar iç içe; ilk deploy'un neden biraz daha yavaş olduğu ölçülmedi.
+    - İlk koşudaki "sağlık kontrolü yüzünden iki küme" açıklaması incelemede yanlış çıktı ve kaldırıldı.
+  - Webhook yanıtı p95 **19 ms** (1.2'deki entegrasyon testi, 50 push).
+  - Worker build ortasında `docker kill` ile öldürüldü ve yeniden başlatıldı. Build 67 sn sonra `failed (building): worker lost` oldu (heartbeat 60 sn + reaper'ın dakikalık turu).
+- **İnceleme ve denetimin yakaladıkları (düzeltildi):**
+  - README "kesinti yok" diyordu ama istekler yalnızca bozuk sürüm denenirken sayılıyordu. Artık gerçek geçiş sırasında da sayılıyor.
+  - Rollback ve bozuk deploy'larda deployment satırları doğrulanmıyordu.
+  - Webhook'un `builds: 0` yanıtı (tekrar koruması) beş dakikalık bir zaman aşımı olarak görünürdü; artık hemen hata.
+  - Tek bir 5xx ya da kopan bağlantı bütün koşuyu bitiriyordu; artık bekleme sürüyor.
+  - Betiğin build bekleme süresi worker'ınkinden kısaydı (5 dk < 600 sn + 60 sn).
+  - **Güvenlik:**
+    - `LIMAN_PUBLIC_URL` localhost değilse `https` zorunlu; çerez düz metin gitmesin.
+    - `.env` artık `process.env`'e yüklenmiyor.
+    - `git ls-remote` yalnızca PATH ve HOME gibi değişkenlerle, istem kapalı ve 30 sn zaman aşımıyla çalışıyor.
+    - README ve `.env.example` çerezin nasıl korunacağını anlatıyor.
+- **Ölçümün sınırı:** Push'tan yayına süresi webhook'un gönderildiği andan başlıyor; GitHub ve smee gecikmesi dahil değil. 1.5'teki gerçek push denemesi ~10 sn'ydi, yani fark küçük. Ölçümler Windows + Docker Desktop'ta, temel imaj önceden çekilmişken yapıldı; VPS'te Faz 4'te yeniden ölçülecek.
+- **Demo videosu ve ekran görüntüleri:** Enes'in kararıyla (2026-12-02) yapılmıyor. README'deki yer tutucu kaldırıldı. Projeyi anlatan kanıt e2e çıktısı ve ölçümler.
+- **Elle build eksik:** ROADMAP §10'daki `POST /api/apps/:id/builds` hiç yazılmadı (hiçbir alt bölüm kutucuğunda yoktu). Sonuçları:
+  - Yeni bir uygulama ancak ilk push'ta deploy oluyor.
+  - Geçici bir hatayla düşen build aynı commit için yeniden denenemiyor.
+  - README'nin "Known limitations" bölümüne yazıldı.
+- **Kırılgan noktalar:**
+  - e2e CI'da çalışmıyor; gerçek stack, GitHub App ve oturum çerezi istiyor. Kırılırsa ancak elle çalıştırınca fark edilir.
+  - Oturum çerezi `.env`'de düz metin duruyor (git'e girmiyor). Çıkış yapınca geçersiz oluyor.
+  - Silinen e2e uygulamalarının imajları registry'de birikiyor; temizliği Faz 3'te.
 
 ## Faz 0 — İskelet · `v0.1.0`
 

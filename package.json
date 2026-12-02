@@ -28,6 +28,7 @@
     "typecheck": "pnpm -r typecheck",
     "test": "vitest run",
     "format": "prettier --write .",
+    "e2e": "pnpm --filter @liman/scripts e2e",
     "format:check": "prettier --check .",
     "stack:up": "docker compose -f infra/compose/compose.yaml --env-file .env up -d --build --wait",
     "stack:up:host-ports": "docker compose -f infra/compose/compose.yaml -f infra/compose/compose.host-ports.yaml --env-file .env up -d --build --wait",
