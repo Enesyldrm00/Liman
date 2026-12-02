@@ -49,7 +49,7 @@ describe("loadConfig", () => {
         baseDomain: "localhost",
         healthTimeoutSeconds: 60,
         traefikDynamicDir: "/traefik/dynamic",
-        traefikApiUrl: "http://traefik:8080",
+        traefikApiUrl: "http://traefik-internal:8080",
         memoryMb: 256,
         cpus: 0.5,
       },

@@ -47,7 +47,7 @@ const envSchema = z.object({
   DEPLOY_HEALTH_TIMEOUT_SECONDS: intSchema(10, 600).default(60),
   TRAEFIK_DYNAMIC_DIR: directorySchema.default("/traefik/dynamic"),
   // Traefik's API on its internal entry point; the worker asks it whether a route is loaded.
-  TRAEFIK_API_URL: urlSchema(["http:", "https:"]).default("http://traefik:8080"),
+  TRAEFIK_API_URL: urlSchema(["http:", "https:"]).default("http://traefik-internal:8080"),
   APP_DEFAULT_MEMORY_MB: intSchema(32, 65_536).default(256),
   APP_DEFAULT_CPUS: decimalSchema(0.05, 64).default(0.5),
 });

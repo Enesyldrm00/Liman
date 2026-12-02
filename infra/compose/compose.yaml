@@ -91,7 +91,13 @@ services:
       traefik.http.routers.traefik-api.service: api@internal
       traefik.http.routers.traefik-api.middlewares: internal-only
       traefik.http.middlewares.internal-only.ipallowlist.sourcerange: 10.89.0.0/24
-    networks: [liman-internal, liman-apps]
+    networks:
+      liman-internal:
+        # Resolves on liman-internal only. "traefik" also resolves on liman-apps, so a
+        # container on both networks (the worker) could reach the API from its liman-apps
+        # address and be refused by the allow list above.
+        aliases: [traefik-internal]
+      liman-apps: {}
 
   migrate:
     <<: *dev-app
@@ -172,7 +178,7 @@ services:
       APP_DEFAULT_MEMORY_MB: ${APP_DEFAULT_MEMORY_MB:-256}
       APP_DEFAULT_CPUS: ${APP_DEFAULT_CPUS:-0.5}
       TRAEFIK_DYNAMIC_DIR: /traefik/dynamic
-      TRAEFIK_API_URL: http://traefik:8080
+      TRAEFIK_API_URL: http://traefik-internal:8080
       # The host's Docker daemon pushes the images, and it reaches the registry through the
       # port published on the host's loopback (plain http is allowed for localhost).
       REGISTRY_HOST: localhost:5000
