@@ -130,21 +130,6 @@ Dal: `feat/1.5-deploy`, issue #37. PR açılmadı.
 - [x] `cleanup-app` işi: önce konteynerler ve route, en son uygulama satırı.
 - [x] Kickoff kararları: env'in toplamı en fazla 1 MB; `apps.env_changed_at` alanı (migration 0001); takılan rollback/redeploy kayıtları için reconciler (30 sn) ve zaman aşımı (5 dk, kilit boşsa); startup reconcile.
 
-**Kalanlar:**
-- [ ] Panel: deploy geçmişi, "Bu sürüme dön" düğmesi, env değişince "Yeniden deploy et" uyarısı (`envChangedAt` > aktif deployment'ın `createdAt`'i).
-- [ ] Traefik panelini kapatma (commit'lendi ama denenmedi): API, `traefik` entrypoint'inde `ipAllowList` ile yalnızca `liman-internal`'a (sabit alt ağ `10.89.0.0/24`) açık; `api.insecure` kaldırıldı. Denenecekler: worker'dan `http://traefik:8080/api/version` → 200; `liman-apps`'teki bir konteynerden → 403; host'tan `127.0.0.1:8080/dashboard/` hangi kaynak IP ile geliyor (host erişimi kapanmış olabilir).
-- [ ] Dinamik dizin artık `traefik-dynamic` adlı bir volume (worker yazıyor, Traefik salt okuyor); `infra/traefik/dynamic/` silindi. Gerçek stack'te denenmedi.
-- [ ] ADR-0008 (Traefik file provider, Engine API, takma ad, iki aşamalı geçiş) ve ADR-0009 (env yalnızca çalışma zamanında, rollback env'i geri almaz).
-- [ ] Bölüm 7'ye `env_changed_at` ve 1 MB sınırı, Bölüm 15'e `TRAEFIK_API_URL` (+ `.env.example`) eklenecek.
-- [ ] Gerçek stack'te uçtan uca deneme: push → yayında; sağlık kontrolü bozuk commit → eski sürüm ayakta; rollback.
-- [ ] Bu bölümün NOTES notları, inceleme ve güvenlik denetimi, PR.
-
-**Ağ sorunu (stack şu an kalkmıyor):**
-- `dev.Dockerfile` build'inde `apk add` adımı exit code 2 ile düşüyor ya da asılı kalıyor (`APKINDEX.tar.gz: v2 database format error`, `unable to select packages`, ~590 sn bekleme). Çalışan konteynerler internete çıkabiliyor (smee istemcisi smee.io'ya bağlıydı), yani sorun yalnızca build sırasında: BuildKit'in ağı/DNS'i ya da Alpine mirror'ı.
-- Bu yüzden `/traefik/dynamic` oluşturmayı `apk` satırından ayrı bir `RUN` satırına taşıdım: `apk` katmanı önbellekten gelsin ve imaj ağ olmadan kurulabilsin diye. Değişiklik **kalıcı** kalabilir; davranış aynı, ayrı satır sadece bir katman ekliyor. Yine de ağ düzelince tek satırda birleştirmek istersen sorun yok, bu bir tercih meselesi.
-- `compose down` sırasında `liman-webhooks` ağı "Resource is still in use" dedi; muhtemelen `webhooks` profilindeki smee konteyneri tutuyor ve profilsiz `down` onu kapatmıyor. Kapatmak için `--profile webhooks down` gerekiyor.
-- smee üzerinden gelen 3 webhook 202 aldı; neden yok sayıldıkları henüz kontrol edilmedi (dal silme, eşleşen uygulama yok, `already_built` gibi nedenler olabilir; API logunda `reason` alanına bakılacak).
-
 **Ağ teşhisi (2026-12-01, yurt ağı):**
 - Kısa bir `node:26.12.1-alpine` konteynerinde DNS çalışıyor (`dl-cdn.alpinelinux.org` → Fastly). `apk update` çıktı vermeden 137 ile öldü.
 - `APKINDEX.tar.gz` (528 KB) indirme testi (`wget`, 60 sn sınır) yapıldı. Test betiği repoda değil, scratchpad'de duruyor:
@@ -155,17 +140,26 @@ Dal: `feat/1.5-deploy`, issue #37. PR açılmadı.
 - Gelen dosyalar bozuk değil: boyut doğru, gzip sağlam, araya proxy başlığı girmemiş. Sorun indirmelerin çok yavaş olması (~10–20 KB/s); yavaş indirme yarıda kesilince indeks yarım kalıyor. Kodla ya da mirror'la ilgili bir sorun değil, yurt ağının hızından kaynaklanıyor. Mirror değişikliği yalnızca teşhis içindi, commit'lenmedi.
 - Docker Desktop yeniden başlayınca stack **eski imajlarla** kalktı. Son Dockerfile değişiklikleri (`/traefik/dynamic` satırı) ve dalın son kodu imajlarda yok, `--build` gerekiyor. smee konteyneri de hâlâ çalışıyor ve `liman-webhooks` ağını tutuyor.
 
-**Yarınki sıra:**
-1. Farklı bir ağda (okul ya da telefon hotspot'u) kısa nettest. `apk update` birkaç saniyede bitmeli.
-2. `docker compose --profile webhooks down` → stack'i `--build` ile kur (çıktı log dosyasına).
-3. 7292c0c doğrulaması:
-   - Traefik API'sine worker'dan (`liman-internal`) erişilebiliyor, `liman-apps`'teki bir konteynerden erişilemiyor (403); host'tan durum ne?
-   - `traefik-dynamic` volume'undaki rotalar çalışıyor.
-   - `10.89.0.0/24` compose'da sabitlenmiş mi?
-4. 202 alan 3 webhook'un API logundaki `reason` alanı.
-5. Uçtan uca deneme: push → yayında; bozuk sağlık kontrolü → eski sürüm ayakta; rollback.
-6. `frame-ancestors 'none'` / `X-Frame-Options` kontrolü (yoksa ekle), sonra panel kutucuğu.
-7. ADR-0008/0009, ROADMAP Bölüm 7/15 + `.env.example`, NOTES, inceleme ve güvenlik denetimi, PR.
+**2026-12-02'de bitenler:**
+- [x] Ağ: farklı ağda `apk update` 2 sn'de bitti; stack `--profile webhooks down` ile temiz kapandı (`liman-webhooks` ağını smee tutuyordu) ve `--build` ile kalktı.
+- [x] 202 alan webhook'lar: `reason: no_matching_app`. DB'deki 3 uygulamanın üçü de `deleting` durumundaydı (iskelet deployer zamanında `cleanup-app` işleri düşmüştü), push filtresi yalnızca aktif uygulamaya eşleşiyor. Bug değil. Düşmüş işler yeniden denenince yeni worker 3 uygulamayı da sildi: `cleanup-app` gerçek stack'te çalışıyor.
+- [x] 7292c0c doğrulaması **bir hata buldu:** worker Traefik API'sinden 403 alıyordu. Worker iki ağda olduğu için `traefik` adı `liman-apps` adresine (172.24.x) çözülüyor ve istek allow list'e takılıyordu. Düzeltme: Traefik'e yalnızca `liman-internal`'da geçerli bir takma ad (`traefik-internal`) verildi, `TRAEFIK_API_URL` bu ada gidiyor. Sonrasında:
+  - worker → 200
+  - `liman-apps`'teki bir konteyner → `traefik:8080` 403, `traefik-internal` çözülmüyor
+  - `10.89.0.0/24` compose'da sabit
+  - `traefik-dynamic` volume'u worker'da `node` sahipli ve yazılabilir, Traefik'te salt okunur
+- [x] Host'tan `127.0.0.1:8080` de 403 dönüyordu (host istekleri 10.89'dan gelmiyor). Enes'in onayıyla port yayını kaldırıldı.
+- [x] Clickjacking: panel ve API'de `X-Frame-Options: DENY` ve `frame-ancestors 'none'` zaten var (Traefik middleware'i, `curl` ile doğrulandı). Ek iş gerekmedi.
+- [x] Panel: deploy geçmişi, "Roll back to this version" (onaylı; her build için bir kez, canlı build için hiç gösterilmiyor), env değişince "Redeploy" uyarısı. Env kaydedilince uygulama sorgusu yenileniyor, uyarı hemen çıkıyor. 9 test var; kodu bilerek bozunca yakaladıkları denendi.
+- [x] ADR-0008, ADR-0009, ROADMAP Bölüm 5/7/15 ve `.env.example`.
+- [x] `liman-sample-app` yerelde hazır: scratchpad'de `liman-sample-app/`, tek commit. Node HTTP sunucusu, `/`, `/healthz`, `/work?ms=`, düzgün SIGTERM; yerel imajla denendi. GitHub'a push edilmedi, çünkü CLAUDE.md origin dışına push'u yasaklıyor; repoyu Enes açacak.
+
+**Kalanlar:**
+- [ ] `liman-sample-app` reposunu GitHub'da açmak, App'i ona kurmak, panelde uygulamayı oluşturmak (`sample`, port 3000, sağlık yolu `/healthz`), `pnpm stack:webhooks`.
+- [ ] Uçtan uca deneme: push → yayında; `/healthz` 500 dönen commit → eski sürüm ayakta; panelden rollback; env değiştir → Redeploy.
+- [ ] Bu bölümün NOTES notları, inceleme (`liman-reviewer`) ve güvenlik denetimi (`security-auditor`), PR.
+
+**Not:** Traefik logunda `aliasHeadersStrategy is not configured` uyarısı var (`X_Auth_User` gibi benzer adlı başlıklar arka uca olduğu gibi gidiyor). Liman'ın arka uçları Node ve bu başlıklara dayanmıyor; güvenlik denetiminde bakılacak, gerekirse park alanına önerilecek.
 
 ## Faz 0 — İskelet · `v0.1.0`
 
