@@ -154,9 +154,15 @@ Dal: `feat/1.5-deploy`, issue #37. PR açılmadı.
 - [x] ADR-0008, ADR-0009, ROADMAP Bölüm 5/7/15 ve `.env.example`.
 - [x] `liman-sample-app` yerelde hazır: scratchpad'de `liman-sample-app/`, tek commit. Node HTTP sunucusu, `/`, `/healthz`, `/work?ms=`, düzgün SIGTERM; yerel imajla denendi. GitHub'a push edilmedi, çünkü CLAUDE.md origin dışına push'u yasaklıyor; repoyu Enes açacak.
 
+- [x] `liman-sample-app` GitHub'da açıldı (Enes, `gh repo create`), App kuruldu, panelde uygulama oluşturuldu (subdomain `liman-sample-app`, port 3000, `/healthz`).
+- [x] **Uçtan uca deneme (gerçek stack, smee üzerinden gerçek push'larla):**
+  - Push → yayında: `r2`, `r3`, `r4`; her biri push'tan ~10 sn sonra `liman-sample-app.localhost`'ta. Her seferinde eski sürüm `superseded` oldu ve konteyneri silindi; ortada hep tek konteyner kaldı.
+  - `/healthz` 500 dönen commit (`r5`): build `failed (deploying)`, hata "Health check failed: … (last: HTTP 500)". Deploy boyunca 2 sn'de bir atılan 50 isteğin 50'si de 200 döndü ve hepsine eski sürüm cevap verdi. Bozuk konteyner silindi.
+  - Panelden rollback (`r3`): build yok, 6 sn. Düğmeler doğru satırlarda çıktı (canlı build'de ve failed satırda düğme yok).
+  - Env ekle → sarı uyarı → panelden Redeploy: 8 sn; uygulama yeni değeri döndü. Değer worker ve API loglarında geçmiyor.
+  - Denemede öğrenilen: Türkçe klavyede Shift+i `İ` üretiyor ve `APP_VERSİON` (doğru olarak) reddediliyor; hata mesajı sorunlu karakteri göstermiyor (park alanı önerisi).
+
 **Kalanlar:**
-- [ ] `liman-sample-app` reposunu GitHub'da açmak, App'i ona kurmak, panelde uygulamayı oluşturmak (`sample`, port 3000, sağlık yolu `/healthz`), `pnpm stack:webhooks`.
-- [ ] Uçtan uca deneme: push → yayında; `/healthz` 500 dönen commit → eski sürüm ayakta; panelden rollback; env değiştir → Redeploy.
 - [ ] Bu bölümün NOTES notları, inceleme (`liman-reviewer`) ve güvenlik denetimi (`security-auditor`), PR.
 
 **Not:** Traefik logunda `aliasHeadersStrategy is not configured` uyarısı var (`X_Auth_User` gibi benzer adlı başlıklar arka uca olduğu gibi gidiyor). Liman'ın arka uçları Node ve bu başlıklara dayanmıyor; güvenlik denetiminde bakılacak, gerekirse park alanına önerilecek.
