@@ -849,6 +849,32 @@ describe("env", () => {
     expect(await storedRows(created.id)).toHaveLength(30);
   });
 
+  it("asks for new values when kept ones were stored under another key (409, not 500)", async () => {
+    const { app, owner, created, path } = await appWithEnv();
+    const otherCipher = createEnvCipher(createSecretKey(randomBytes(32)));
+    await dbClient.db.insert(envVars).values({
+      appId: created.id,
+      key: "OLD",
+      valueEnc: otherCipher.encrypt(created.id, "OLD", "lost"),
+    });
+
+    const res = await write(app, "put", path, owner.cookie)
+      .send({ vars: [{ key: "OLD" }, { key: "NEW", value: "v" }] })
+      .expect(409);
+    expect(res.body).toMatchObject({
+      error: {
+        code: "conflict",
+        details: [{ path: "vars.0.value", message: expect.stringContaining("OLD") as string }],
+      },
+    });
+    expect((await storedRows(created.id)).map((row) => row.key)).toEqual(["OLD"]);
+
+    // Entering the value again (or removing the key) fixes it.
+    await write(app, "put", path, owner.cookie)
+      .send({ vars: [{ key: "OLD", value: "again" }] })
+      .expect(200);
+  });
+
   it("records when the env changed, for the redeploy prompt", async () => {
     const { app, owner, created, path } = await appWithEnv();
     const changedAt = async () =>

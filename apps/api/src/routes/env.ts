@@ -1,4 +1,4 @@
-import { apps, envVars, type Database, type EnvCipher } from "@liman/db";
+import { EnvDecryptError, apps, envVars, type Database, type EnvCipher } from "@liman/db";
 import {
   MAX_ENV_TOTAL_BYTES,
   MAX_ENV_VALUE_BYTES,
@@ -27,6 +27,13 @@ export interface EnvRouteDeps {
 const ENV_BODY_LIMIT = MAX_ENV_VARS * MAX_ENV_VALUE_BYTES * 2;
 
 type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
+
+/** Keys of the request that a PUT refuses, with their index for the field errors. */
+type KeyErrors = { key: string; index: number }[];
+
+/** What the PUT transaction ends with; only the env list means it was written. */
+type PutOutcome =
+  "deleting" | "too_large" | { missing: KeyErrors } | { unreadable: KeyErrors } | EnvList;
 
 async function listKeys(db: Database | Tx, appId: string): Promise<EnvList> {
   const rows = await db
@@ -72,7 +79,7 @@ export function envRouter(deps: EnvRouteDeps): Router {
     }
     const entries = parsed.data.vars;
 
-    const result = await db.transaction(async (tx) => {
+    const result = await db.transaction(async (tx): Promise<PutOutcome> => {
       // Locks the app row: concurrent PUTs for the same app run one after the other, and a
       // DELETE cannot slip in between the status check and the writes. NO KEY UPDATE is
       // enough for both and, unlike FOR UPDATE, does not block inserts of builds or
@@ -105,11 +112,25 @@ export function envRouter(deps: EnvRouteDeps): Router {
       // The whole env must fit in a process environment (MAX_ENV_TOTAL_BYTES). Kept values
       // count too; their size is read by decrypting them, which never leaves this handler.
       let total = 0;
-      for (const entry of entries) {
+      const unreadable: KeyErrors = [];
+      for (const [index, entry] of entries.entries()) {
         const kept = stored.get(entry.key);
-        const value =
-          entry.value || (kept === undefined ? "" : envCipher.decrypt(app.id, entry.key, kept));
+        let value = entry.value ?? "";
+        if (!value && kept !== undefined) {
+          try {
+            value = envCipher.decrypt(app.id, entry.key, kept);
+          } catch (error) {
+            // Stored under another encryption key: a kept value cannot be measured, and
+            // the next deploy could not use it either (1.5 review: was a 500).
+            if (!(error instanceof EnvDecryptError)) throw error;
+            unreadable.push({ key: entry.key, index });
+            continue;
+          }
+        }
         total += envEntryBytes(entry.key, value);
+      }
+      if (unreadable.length > 0) {
+        return { unreadable };
       }
       if (total > MAX_ENV_TOTAL_BYTES) {
         return "too_large" as const;
@@ -166,6 +187,19 @@ export function envRouter(deps: EnvRouteDeps): Router {
         "validation_failed",
         `All env values together must be at most ${String(MAX_ENV_TOTAL_BYTES / 1024)} KB`,
         [{ path: "vars", message: "Env is too large in total" }],
+      );
+      return;
+    }
+    if ("unreadable" in result) {
+      sendError(
+        res,
+        409,
+        "conflict",
+        "Some stored values can no longer be read (the encryption key changed); send a new value for them or remove them",
+        result.unreadable.map((entry) => ({
+          path: `vars.${String(entry.index)}.value`,
+          message: `The stored value of ${entry.key} cannot be read; enter it again`,
+        })),
       );
       return;
     }
