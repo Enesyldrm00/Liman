@@ -42,11 +42,25 @@ export function pickScenarioCommits(tags: Map<string, string>, repo: string): Sc
   >;
 }
 
+/**
+ * Environment for git: only what it needs to run. Liman's secrets stay out of git, its
+ * credential helpers and hooks; no prompt, so a private or mistyped repository fails at
+ * once instead of waiting for a password.
+ */
+export function gitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const keep = ["PATH", "Path", "HOME", "USERPROFILE", "SystemRoot", "TEMP", "TMP"];
+  const out: NodeJS.ProcessEnv = { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" };
+  for (const key of keep) {
+    if (env[key] !== undefined) out[key] = env[key];
+  }
+  return out;
+}
+
 export async function resolveScenarioCommits(repo: string): Promise<ScenarioCommits> {
-  const { stdout } = await promisify(execFile)("git", [
-    "ls-remote",
-    "--tags",
-    `https://github.com/${repo}.git`,
-  ]);
+  const { stdout } = await promisify(execFile)(
+    "git",
+    ["ls-remote", "--tags", "--", `https://github.com/${repo}.git`],
+    { timeout: 30_000, env: gitEnv(process.env) },
+  );
   return pickScenarioCommits(parseLsRemoteTags(stdout), repo);
 }

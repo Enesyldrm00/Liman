@@ -1,5 +1,6 @@
 import { branchNameSchema, nodeEnvSchema, originSchema } from "@liman/shared";
 import { z } from "zod";
+import { isLocalhostName } from "./http.js";
 
 // The e2e script reads the same `.env` as the stack (ROADMAP section 15) plus a few values of
 // its own (E2E_*). Nothing read here is ever printed: the session token and the webhook secret
@@ -42,6 +43,14 @@ export function loadConfig(env: NodeJS.ProcessEnv): E2eConfig {
     throw new Error(`The e2e settings are incomplete:\n${problems.join("\n")}`);
   }
   const e = parsed.data;
+  const origin = new URL(e.LIMAN_PUBLIC_URL);
+  if (origin.protocol !== "https:" && !isLocalhostName(origin.hostname)) {
+    // The session cookie and signed webhooks would cross the network in clear text.
+    throw new Error(
+      "LIMAN_PUBLIC_URL must use https:// unless it is on localhost: the e2e script sends " +
+        "your session cookie to it",
+    );
+  }
   // Same names as apps/api/src/auth/cookies.ts: `__Host-` only in production (HTTPS).
   const cookieName = e.NODE_ENV === "production" ? "__Host-liman_session" : "liman_session";
   return {

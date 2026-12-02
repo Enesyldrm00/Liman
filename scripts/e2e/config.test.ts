@@ -42,3 +42,20 @@ describe("loadConfig", () => {
     },
   );
 });
+
+describe("loadConfig and the transport", () => {
+  it("refuses plain http to a host that is not localhost: the cookie would travel in clear", () => {
+    expect(() => loadConfig({ ...env, LIMAN_PUBLIC_URL: "http://liman.example.com" })).toThrow(
+      /must use https/,
+    );
+  });
+
+  it("accepts https anywhere and http on localhost", () => {
+    expect(loadConfig({ ...env, LIMAN_PUBLIC_URL: "https://liman.example.com" }).apiUrl).toBe(
+      "https://liman.example.com/api",
+    );
+    expect(loadConfig({ ...env, LIMAN_PUBLIC_URL: "http://localhost:8080" }).apiUrl).toBe(
+      "http://localhost:8080/api",
+    );
+  });
+});

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseLsRemoteTags, pickScenarioCommits, SCENARIO_TAGS } from "./tags.js";
+import { gitEnv, parseLsRemoteTags, pickScenarioCommits, SCENARIO_TAGS } from "./tags.js";
 
 const sha = (c: string) => c.repeat(40);
 
@@ -34,5 +34,23 @@ describe("pickScenarioCommits", () => {
     expect(() => pickScenarioCommits(new Map([["good", sha("0")]]), "o/r")).toThrow(
       "o/r has no tag good-next, bad-health, bad-build, crash",
     );
+  });
+});
+
+describe("gitEnv", () => {
+  it("passes only what git needs, never Liman's secrets, and turns prompts off", () => {
+    const env = gitEnv({
+      PATH: "/usr/bin",
+      HOME: "/home/me",
+      E2E_SESSION: "token",
+      GITHUB_WEBHOOK_SECRET: "secret",
+      LIMAN_ENCRYPTION_KEY: "key",
+    });
+    expect(env).toEqual({
+      PATH: "/usr/bin",
+      HOME: "/home/me",
+      GIT_TERMINAL_PROMPT: "0",
+      GCM_INTERACTIVE: "never",
+    });
   });
 });
