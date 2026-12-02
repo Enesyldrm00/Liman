@@ -1,6 +1,6 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { parseArgs } from "node:util";
+import { parseArgs, parseEnv } from "node:util";
 import { loadConfig } from "./config.js";
 import { prepare } from "./harness.js";
 import { runMeasurements } from "./measure.js";
@@ -36,17 +36,22 @@ async function main(): Promise<number> {
   }
 
   // The repository's .env, wherever the script is started from. Values already in the
-  // environment win, as with the stack itself.
+  // environment win, as with the stack itself. Read into a local object, not process.env:
+  // child processes (git) must not inherit Liman's secrets.
   const envFile = fileURLToPath(new URL("../../.env", import.meta.url));
-  if (existsSync(envFile)) process.loadEnvFile(envFile);
+  const fromFile = existsSync(envFile) ? parseEnv(readFileSync(envFile, "utf8")) : {};
 
-  const harness = await prepare(loadConfig(process.env));
+  const harness = await prepare(loadConfig({ ...fromFile, ...process.env }));
   const started = performance.now();
   if (values.measure) {
     await runMeasurements(harness, rounds);
   } else {
-    await runScenarios(harness, { keep: values.keep });
+    const tally = await runScenarios(harness, { keep: values.keep });
     console.log("\nAll end-to-end checks passed.");
+    console.log(
+      `Requests answered: ${String(tally.switching)} while switching versions, ` +
+        `${String(tally.refusing)} while refusing broken deploys; none failed.`,
+    );
   }
   console.log(`(${((performance.now() - started) / 1000).toFixed(0)} s)`);
   return 0;
