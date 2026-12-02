@@ -43,4 +43,6 @@ Uygulama Sözleşmesi (Bölüm 3) "Sırlar build sırasında gerekmez" diyor.
   - API: `env_changed_at`'in değer ya da anahtar değişince ilerlemesi, yalnızca anahtar korununca ilerlememesi, 1 MB sınırı, rollback/redeploy kuralları (409'lar, başka uygulamanın build'i 404).
   - Worker: rollback ve redeploy'un güncel env ile çalışması.
   - Panel: uyarının yalnızca env aktif deployment'tan yeniyse görünmesi ve env kaydedilince hemen çıkması.
+- Env değerleri konteynerin `Config.Env` alanına giriyor. Docker bunları host diskinde (`/var/lib/docker/containers/<id>/config.v2.json`) düz metin olarak saklıyor ve `docker inspect` ile görünüyorlar. Bu, Engine API ile env vermenin doğal sonucu: komut satırına göre zaten daha iyi, ve socket'e yalnızca worker ile Traefik erişiyor (ADR-0006). Faz 2'de Kubernetes Secret'ları aynı yeri alacak.
+- Saklanan bir değer başka bir şifreleme anahtarıyla yazılmışsa (anahtar değişmişse), o anahtarı koruyan bir PUT 409 alıyor ve hangi değerlerin yeniden girilmesi gerektiğini söylüyor (inceleme bulgusu: önceden 500'dü).
 - Kırılgan nokta: Panel aktif deployment'ı geçmişin yüklü sayfalarında arıyor. Aktif deployment'tan sonra 20'den fazla başarısız deployment birikirse uyarı, eski sayfalar yüklenene kadar görünmez.

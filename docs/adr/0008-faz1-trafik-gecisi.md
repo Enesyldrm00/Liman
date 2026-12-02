@@ -19,15 +19,24 @@
   5. DB transaction'ı yapılıyor (`active`/`superseded`/`succeeded`, ADR-0004).
   6. **Ancak bundan sonra** eski konteynere SIGTERM gidiyor (25 sn), ardından kaldırılıyor.
 
-  DB kaydı alınamazsa (eskime ya da kilit) önceki rota dosyası geri yazılıyor ve yeni konteyner siliniyor. Böylece "trafik yeni sürümde ama DB eskisini aktif sanıyor" durumu kalmıyor.
+  DB kaydı alınamazsa (eskime ya da kilit) önceki rota dosyası geri yazılıyor ve yeni konteyner siliniyor. Böylece "trafik yeni sürümde ama DB eskisini aktif sanıyor" durumu kalmıyor. Geri alma yolunun üç ayrıntısı inceleme bulgusu:
+  - **Önce eski rota, sonra konteyner.** Geri yazılan rotanın Traefik'e yüklendiği API'den (en fazla 10 sn) bekleniyor; yeni konteyner ancak ondan sonra siliniyor. Önceden arada Traefik silinmiş konteynere istek gönderip 502 alıyordu.
+  - **Belirsiz commit.** Son transaction hata verirse deployment satırı yeniden okunuyor. COMMIT sunucuda geçmiş ama cevabı kaybolmuşsa satır `active` görünür; o zaman geri alma yapılmıyor, deploy başarılı sayılıyor. Satır da okunamıyorsa hiçbir şeye dokunulmuyor: iki sürüm de sağlıklı, eski sürüm hâlâ çalışıyor. Sonraki deploy ya da açılış reconcile'ı durumu DB'ye eşitliyor.
+  - **Kilit kopması.** Kilidin bağlantısı koparsa (Postgres yeniden başladı) kilit gitmiş demektir; başka bir worker onu almış olabilir. Kayıttan önce bu kontrol ediliyor ve kopmuşsa deploy geri alınıp `failed` oluyor.
 - **Önce `restart: no`.** Konteyner baştan `unless-stopped` ile açılsaydı, açılışta çöken bir uygulama sürekli yeniden başlardı. Çıkış kodu kaybolur ve "erken çıkış" yakalanamazdı. Bu sorun gerçek daemon testinde ortaya çıktı.
 - **Docker'a CLI değil Engine API ile gidiliyor.** İstekler socket üzerinden yapılıyor ve env JSON gövdesinde taşınıyor. Böylece değerler komut satırına (`ps`'te görünür) ya da CLI'nin kendi ortamına (`DOCKER_HOST`, `PATH` gibi bir anahtar CLI'nin davranışını değiştirirdi) girmiyor. Çok satırlı değerler de çalışıyor; bunu `--env-file` taşıyamaz.
 - **Konteyner adı ve DNS takma adı ayrı.** Konteyner adı ROADMAP'teki gibi `liman-app-<appId>-<deploymentId>`. Ancak 83 karakterle bir DNS etiketinin sınırını (63) aşıyor ve musl gibi çözücüler bu adı reddediyor. Bu yüzden sağlık kontrolü ve Traefik `liman-apps` ağındaki kısa takma adı kullanıyor: `d-<deploymentId>` (38 karakter).
 - **Dinamik dizin bir named volume (`traefik-dynamic`).** Worker volume'a yazıyor, Traefik salt okunur bağlıyor. Docker Desktop'ta bind mount üzerinden dosya izleme güvenilir değil, ayrıca rota dosyaları repoya ait değil. Volume'un sahibi imajdaki `/traefik/dynamic` dizininden geliyor (`node`), böylece worker root olmadan yazabiliyor.
 - **Traefik API'si yalnızca `liman-internal`'dan erişilebilir.**
-  - `api.insecure` kaldırıldı. API ve panel `traefik` entrypoint'inde (`:8080`), `ipAllowList` ile yalnızca `liman-internal`'ın sabit alt ağına (`10.89.0.0/24`) açık. Traefik `liman-apps`'te de olduğu için kullanıcı uygulamaları onu görüyor, ama API'den 403 alıyor ve başka uygulamaların rotalarını okuyamıyor.
+  - `api.insecure` kaldırıldı. API ve panel `traefik` entrypoint'inde (`:8080`), `ipAllowList` ile yalnızca `liman-internal`'daki konteynerlere açık. Alt ağ `10.89.0.0/24` sabit; konteynerler üst yarıdan (`10.89.0.128/25`) adres alıyor ve allow list yalnızca bu yarıyı kapsıyor. Böylece Linux'ta host'un kendi bağlantılarının geldiği ağ geçidi (`10.89.0.1`) listenin dışında kalıyor (güvenlik denetimi). Traefik `liman-apps`'te de olduğu için kullanıcı uygulamaları onu görüyor, ama API'den 403 alıyor ve başka uygulamaların rotalarını okuyamıyor.
   - Worker iki ağda birden olduğu için `traefik` adı `liman-apps` adresine çözülüyordu. İstekler oradan çıkınca allow list onları da reddediyordu (gerçek stack'te bulundu). Traefik'e yalnızca `liman-internal`'da geçerli bir takma ad verildi (`traefik-internal`); worker API'ye bu adla gidiyor.
   - Host'tan gelen istekler bu alt ağdan gelmediği için `127.0.0.1:8080` yayını kaldırıldı.
+- **Traefik'in Docker provider'ı kullanıcı konteynerlerini görmüyor (1.5 güvenlik denetimi, gerçek stack'te doğrulandı).** Docker, imajdaki `LABEL`'ları konteynere taşıyor. `traefik.enable=true` ve kendi `Host` kuralını taşıyan bir imaj, çalışmaya başlar başlamaz (sağlık kontrolü sürerken bile) `:80`'de rota alıyordu. Kural `liman.localhost` olsaydı panelin trafiği ve oturum çerezleri saldırgana giderdi; `api@internal` servisine bağlanan bir router da allow list'i atlardı. İki katmanlı kapatıldı, her biri tek başına yetiyor (ikisi de ayrı ayrı denendi):
+  - Worker konteyneri `traefik.enable=false` ile oluşturuyor. Create'te verilen label imajdakini ezer.
+  - Docker provider'ın `constraints`'i yalnızca `liman` compose projesindeki ve `liman.app-id` taşımayan konteynerleri kabul ediyor. `liman.app-id`'yi worker koyduğu için imaj onu kaldıramaz.
+
+  İmajı `com.docker.compose.project=liman` diyen ve hiçbir Liman label'ı taşımayan bir konteyner hâlâ rota alabilir. Ama böyle bir konteyneri yalnızca socket'e erişen biri, yani zaten host'ta root olan biri başlatabilir; kullanıcı imajları her zaman worker üzerinden çalışıyor.
+- **Benzer adlı başlıklar atılıyor.** İki entrypoint'te `aliasHeadersStrategy: delete`. Böylece `X_Forwarded_For` gibi bir başlık arka uca gitmiyor; CGI/WSGI/PHP tabanlı bir kullanıcı uygulaması onu gerçek `X-Forwarded-For` sanabilirdi. `reject` elendi: `X_Request_Id` gibi meşru bir başlık gönderen istemciler 400 alırdı.
 - **Açılışta reconcile.** Worker açılırken DB'deki `active` deployment'ları konteyner ve rota dosyalarıyla karşılaştırıyor. Eksik olanı yeniden başlatıyor, hiçbir deployment'a ait olmayanı kaldırıyor.
 
 ## Elenen alternatifler
@@ -52,5 +61,5 @@
   - `run-build`/`run-deployment` testleri: geri alma ve DB kaydı.
 - Kırılgan noktalar:
   - Rota yüklemesi Traefik API'sine bağlı. API erişilemezse deploy "Traefik did not load the new route in time" hatasıyla düşüyor ve eski sürüm kalıyor; güvenli taraf bu.
-  - `liman-internal` alt ağı (`10.89.0.0/24`) host'taki başka bir ağla çakışırsa compose kalkmaz; alt ağ değişirse allow list de güncellenmeli.
+  - `liman-internal` alt ağı (`10.89.0.0/24`) host'taki başka bir ağla çakışırsa compose kalkmaz; alt ağ değişirse `ip_range` ve allow list de güncellenmeli.
   - Faz 2'de bu ADR'nin yerini Kubernetes Service/Ingress alacak (ADR-0010). İki aşamalı geçişin mantığı (önce sağlık, sonra trafik, en son eskiyi durdur) readiness probe ve rollout ile aynı.

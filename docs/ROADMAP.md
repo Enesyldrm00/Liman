@@ -361,6 +361,9 @@ Her geçiş tek bir koşullu güncellemedir: durum, ancak beklenen durumdaysa de
 | `cloning`/`building`/`pushing` → `cancelled` | Worker (iptal bayrağını görünce) | durum o anki adımsa |
 | aktif durum → `failed` | Worker veya reaper | durum o anki adımsa |
 | `deploying` → `succeeded` | Worker | durum `deploying` ise; **aynı transaction'da** yeni deployment `active`, eskisi `superseded` |
+| — → `pending` (rollback/redeploy) | API | uygulama `active` ve bekleyen başka rollback/redeploy yoksa (uygulama satırı kilitli) |
+| `pending` → `active` (rollback/redeploy) | Worker | durum `pending` ise; **aynı transaction'da** eskisi `superseded` (1.5) |
+| `pending` → `failed` (rollback/redeploy) | Worker veya reaper | durum `pending` ise |
 
 ### Yarış senaryoları
 
@@ -394,10 +397,12 @@ Her geçiş tek bir koşullu güncellemedir: durum, ancak beklenen durumdaysa de
 - **Reaper** (worker açılışında ve dakikada bir çalışır):
   - Aktif durumda olup heartbeat'i 60 saniyeden eski build'leri `failed` yapar ("worker lost").
   - 30 saniyeden eski `queued` build'leri kuyruğa yeniden ekler (reconciler).
+  - 30 saniyeden eski `pending` rollback/redeploy'ların `deploy` işini yeniden ekler. 5 dakikadan eskiyse, uygulamanın deploy kilidi boşsa ve işi yolda değilse deployment'ı `failed` yapar ("worker lost"). Kilit tutuluyorsa bir worker onu hâlâ deploy ediyordur (1.5).
+- **Kesilen `deploy` işi:** Worker çökerse BullMQ "stalled" olan işi bir kez yeniden verebilir; bu "deneme sayısı 1" kuralının tek istisnası. Zararsızdır: aynı adlı konteyner silinip yeniden açılır, kilit ve eskime kontrolü tekrar yapılır ve deployment artık `pending` değilse iş hiçbir şey yapmaz (1.5).
 - **İptal:** Redis'te `liman:build:<id>:cancel` anahtarı (TTL 1 saat). Worker bu anahtarı adım aralarında ve uzun alt süreçler sırasında saniyede bir kontrol eder. Bayrak görülünce alt süreç ağacı sonlandırılır.
 - **Zaman aşımı:** Clone + build + push için toplam `BUILD_TIMEOUT_SECONDS` (varsayılan 600). Aşılırsa build `failed` olur ve hata mesajı "timeout" yazılır.
 - **Düzgün kapanış:** `SIGTERM` gelince yeni iş alınmaz. Mevcut işler 30 saniyeye kadar beklenir; bitmezse `failed` yapılır ("worker shutdown").
-- **Açılışta reconcile:** DB'deki aktif deployment'lar ile gerçekte çalışan konteynerler karşılaştırılır; eksik olan yeniden başlatılır. Faz 1'de elle yazılan bu döngü, Faz 2'de Kubernetes controller'larının yaptığı işin ta kendisidir. NOTES.md'de bu benzerlik anlatılır.
+- **Açılışta reconcile:** DB'deki aktif deployment'lar ile gerçekte çalışan konteynerler karşılaştırılır; eksik olan yeniden başlatılır, hiçbir aktif deployment'a ait olmayan konteyner ve rota kaldırılır. Faz 1'de elle yazılan bu döngü, Faz 2'de Kubernetes controller'larının yaptığı işin ta kendisidir. NOTES.md'de bu benzerlik anlatılır.
 
 ---
 
