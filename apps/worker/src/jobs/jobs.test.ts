@@ -4,7 +4,9 @@
  */
 import { RedisContainer, type StartedRedisContainer } from "@testcontainers/redis";
 import { PIPELINE_JOB_OPTIONS, PIPELINE_QUEUE, buildCancelKey } from "@liman/shared";
+import { apps } from "@liman/db";
 import { Queue, Worker } from "bullmq";
+import { eq } from "drizzle-orm";
 import { Redis } from "ioredis";
 import { pino } from "pino";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -18,19 +20,23 @@ import {
   getBuild,
   seedApp,
   seedBuild,
+  seedRequest,
   startTestDb,
   testEnvCipher,
   truncateAll,
   type TestDb,
 } from "../test/db.js";
 import { createCancelFlags } from "./cancel-flags.js";
+import { acquireAppLock } from "../pipeline/deploy-lock.js";
 import {
+  GIVE_UP_PENDING_AFTER_SECONDS,
+  reconcilePendingDeployments,
   reconcileQueuedBuilds,
   runMaintenance,
   startMaintenance,
   type PipelineQueue,
 } from "./maintenance.js";
-import { NOT_YET_MESSAGE, startPipelineWorker, type PipelineWorker } from "./processor.js";
+import { startPipelineWorker, type PipelineWorker } from "./processor.js";
 
 let testDb: TestDb;
 let redisContainer: StartedRedisContainer;
@@ -65,12 +71,13 @@ beforeEach(async () => {
   await truncateAll(testDb.client);
   await redis.flushall();
   fakeBuilder.set({});
-  fakeDeployer.set({});
+  fakeDeployer.reset();
 });
 
 function pipeline(): PipelineDeps {
   return {
     db: testDb.client.db,
+    pool: testDb.client.pool,
     cancelFlags: createCancelFlags(redis),
     builder: fakeBuilder.builder,
     deployer: fakeDeployer.deployer,
@@ -160,16 +167,54 @@ describe("pipeline worker", () => {
     );
   });
 
-  it("fails cleanup-app jobs until 1.5, so a repeated DELETE can retry them", async () => {
+  it("removes an app being deleted: what runs first, then its rows (cleanup-app)", async () => {
+    const { app } = await seedApp(testDb.client);
+    const build = await seedBuild(testDb.client, app.id);
     startWorker();
-    const appId = "0b1e9f3a-6a51-4f7e-9d43-3f2c7f6f1a99";
-    await queue.add("cleanup-app", { appId }, { jobId: appId });
+    await queue.add("build", { buildId: build.id }, { jobId: build.id });
+    await waitFor(
+      () => statusOf(build.id),
+      (status) => status === "succeeded",
+    );
+    expect(fakeDeployer.serving.get(app.id)).toBeDefined();
+
+    await testDb.client.db.update(apps).set({ status: "deleting" }).where(eq(apps.id, app.id));
+    await queue.add("cleanup-app", { appId: app.id }, { jobId: app.id });
     const job = await waitFor(
-      () => queue.getJob(appId),
+      () => queue.getJob(app.id),
+      (j) => j?.finishedOn !== undefined,
+    );
+    expect(outcomeOf(job)).toBe("removed");
+    expect(fakeDeployer.serving.has(app.id)).toBe(false);
+    expect([...fakeDeployer.containers.values()].filter((c) => c.appId === app.id)).toEqual([]);
+    expect(await testDb.client.db.select().from(apps).where(eq(apps.id, app.id))).toEqual([]);
+    expect(await deploymentsOf(testDb.client, app.id)).toEqual([]);
+  });
+
+  it("fails the cleanup job when containers cannot be removed, keeping the app row", async () => {
+    const { app } = await seedApp(testDb.client, { status: "deleting" });
+    const broken = {
+      ...pipeline(),
+      deployer: {
+        ...fakeDeployer.deployer,
+        removeApp: () => Promise.reject(new Error("daemon down")),
+      },
+    };
+    workers.push(
+      startPipelineWorker({
+        connection: connection(),
+        concurrency: 1,
+        pipeline: broken,
+        logger: silent,
+      }),
+    );
+    await queue.add("cleanup-app", { appId: app.id }, { jobId: app.id });
+    const job = await waitFor(
+      () => queue.getJob(app.id),
       (j) => j?.failedReason !== undefined && j.failedReason !== "",
     );
-    expect(job?.failedReason).toBe(NOT_YET_MESSAGE("cleanup-app"));
-    expect(await job?.getState()).toBe("failed");
+    expect(job?.failedReason).toBe("daemon down");
+    expect(await testDb.client.db.select().from(apps).where(eq(apps.id, app.id))).toHaveLength(1);
   });
 });
 
@@ -227,7 +272,7 @@ describe("reaper", () => {
     // A worker claimed it and died: the heartbeat stopped 90 seconds ago.
     const build = await seedBuild(testDb.client, app.id, { status: "building", secondsAgo: 90 });
 
-    await runMaintenance({ db: testDb.client.db, queue, logger: silent });
+    await runMaintenance({ db: testDb.client.db, pool: testDb.client.pool, queue, logger: silent });
 
     expect(await getBuild(testDb.client, build.id)).toMatchObject({
       status: "failed",
@@ -239,7 +284,7 @@ describe("reaper", () => {
   it("lets BullMQ re-delivering the dead worker's job do nothing", async () => {
     const { app } = await seedApp(testDb.client);
     const build = await seedBuild(testDb.client, app.id, { status: "building", secondsAgo: 90 });
-    await runMaintenance({ db: testDb.client.db, queue, logger: silent });
+    await runMaintenance({ db: testDb.client.db, pool: testDb.client.pool, queue, logger: silent });
     startWorker();
     await queue.add("build", { buildId: build.id }, { jobId: build.id });
 
@@ -335,6 +380,7 @@ describe("reconciler (scenario 8)", () => {
 
     const stop = startMaintenance({
       db: testDb.client.db,
+      pool: testDb.client.pool,
       queue,
       builder: fakeBuilder.builder,
       logger: silent,
@@ -364,6 +410,7 @@ describe("reconciler (scenario 8)", () => {
 
     const stop = startMaintenance({
       db: testDb.client.db,
+      pool: testDb.client.pool,
       queue,
       builder: slowBuilder,
       logger: silent,
@@ -379,5 +426,77 @@ describe("reconciler (scenario 8)", () => {
     await stop();
     expect(pruneAborted).toBe(true);
     expect(Date.now() - started).toBeLessThan(1_000);
+  });
+});
+
+describe("rollback and redeploy jobs (1.5)", () => {
+  /** An app with one succeeded build; returns it and its image. */
+  async function liveApp() {
+    const { app } = await seedApp(testDb.client);
+    const build = await seedBuild(testDb.client, app.id, { secondsAgo: 60 });
+    startWorker();
+    await queue.add("build", { buildId: build.id }, { jobId: build.id });
+    await waitFor(
+      () => statusOf(build.id),
+      (status) => status === "succeeded",
+    );
+    const [deployment] = await deploymentsOf(testDb.client, app.id);
+    return { app, build, imageRef: deployment?.imageRef ?? "" };
+  }
+
+  const statusOfDeployment = async (appId: string, id: string) =>
+    (await deploymentsOf(testDb.client, appId)).find((row) => row.id === id)?.status;
+
+  it("processes a deploy job from the queue", async () => {
+    const { app, build, imageRef } = await liveApp();
+    const redeploy = await seedRequest(testDb.client, app.id, build.id, {
+      kind: "redeploy",
+      imageRef,
+    });
+    await queue.add("deploy", { deploymentId: redeploy.id }, { jobId: redeploy.id });
+    await waitFor(
+      () => statusOfDeployment(app.id, redeploy.id),
+      (status) => status === "active",
+    );
+    expect(outcomeOf(await queue.getJob(redeploy.id))).toBe("deployed");
+  });
+
+  it("re-adds the job of a rollback whose job never reached Redis", async () => {
+    const { app, build, imageRef } = await liveApp();
+    const rollback = await seedRequest(testDb.client, app.id, build.id, {
+      imageRef,
+      secondsAgo: 40,
+    });
+    const result = await reconcilePendingDeployments({
+      db: testDb.client.db,
+      pool: testDb.client.pool,
+      queue,
+    });
+    expect(result).toEqual({ requeued: 1, failed: 0 });
+    await waitFor(
+      () => statusOfDeployment(app.id, rollback.id),
+      (status) => status === "active",
+    );
+  });
+
+  it("gives up on a pending rollback nobody deploys, but not while its app is locked", async () => {
+    const { app, build, imageRef } = await liveApp();
+    await Promise.all(workers.splice(0).map((worker) => worker.close(0)));
+    const old = GIVE_UP_PENDING_AFTER_SECONDS + 10;
+    const rollback = await seedRequest(testDb.client, app.id, build.id, {
+      imageRef,
+      secondsAgo: old,
+    });
+    const deps = { db: testDb.client.db, pool: testDb.client.pool, queue };
+
+    const lock = await acquireAppLock(testDb.client.pool, app.id, {
+      signal: new AbortController().signal,
+    });
+    expect(await reconcilePendingDeployments(deps)).toEqual({ requeued: 0, failed: 0 });
+    await lock.release();
+
+    expect(await reconcilePendingDeployments(deps)).toEqual({ requeued: 0, failed: 1 });
+    const row = (await deploymentsOf(testDb.client, app.id)).find((r) => r.id === rollback.id);
+    expect(row).toMatchObject({ status: "failed", errorMessage: WORKER_LOST_MESSAGE });
   });
 });

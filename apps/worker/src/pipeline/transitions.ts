@@ -167,23 +167,40 @@ export async function cancelBuild(
   return rows.length === 1;
 }
 
+export type StartDeployResult =
+  | { readonly kind: "started"; readonly deploymentId: string }
+  /** The app is being deleted; the build was not moved (the caller cancels it). */
+  | { readonly kind: "app_deleting" }
+  /** The build was no longer `pushing`; someone else owns it. */
+  | { readonly kind: "lost" };
+
 /**
  * `pushing → deploying` with the pushed image, and a `pending` deployment for it, in one
- * transaction. Returns the deployment ID, or null when the build was no longer `pushing`.
+ * transaction. Only while the app is `active`: the build of an app being deleted must not
+ * start a container (1.3 debt). The app can still be marked `deleting` right after this;
+ * the deploy checks again once it holds the app's deploy lock, which the cleanup job takes
+ * too, so a deploy and a cleanup of the same app never overlap.
  */
 export async function startDeploy(
   db: Database,
   build: Pick<ClaimedBuild, "id" | "appId">,
   imageRef: string,
-): Promise<string | null> {
+): Promise<StartDeployResult> {
   return db.transaction(async (tx) => {
+    const [app] = await tx
+      .select({ status: apps.status })
+      .from(apps)
+      .where(eq(apps.id, build.appId));
+    if (app?.status !== "active") {
+      return { kind: "app_deleting" };
+    }
     const moved = await tx
       .update(builds)
       .set({ status: "deploying", imageRef, heartbeatAt: sql`now()` })
       .where(and(eq(builds.id, build.id), eq(builds.status, "pushing")))
       .returning({ id: builds.id });
     if (moved.length === 0) {
-      return null;
+      return { kind: "lost" };
     }
     const [deployment] = await tx
       .insert(deployments)
@@ -192,8 +209,88 @@ export async function startDeploy(
     if (!deployment) {
       throw new Error("deployment insert returned no row");
     }
-    return deployment.id;
+    return { kind: "started", deploymentId: deployment.id };
   });
+}
+
+/**
+ * `deploying → cancelled` for a deploy that was not carried out: a newer version is live
+ * (scenario 4) or the app is being deleted. Its pending deployment fails with the same
+ * message, in the same transaction. False when the build was no longer `deploying`.
+ */
+export async function skipBuildDeploy(
+  db: Database,
+  buildId: string,
+  message: string,
+): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    const rows = await tx
+      .update(builds)
+      .set({ status: "cancelled", errorMessage: cut(message), finishedAt: sql`now()` })
+      .where(and(eq(builds.id, buildId), eq(builds.status, "deploying")))
+      .returning({ id: builds.id });
+    if (rows.length === 0) {
+      return false;
+    }
+    await tx
+      .update(deployments)
+      .set({ status: "failed", errorMessage: cut(message), finishedAt: sql`now()` })
+      .where(and(eq(deployments.buildId, buildId), eq(deployments.status, "pending")));
+    return true;
+  });
+}
+
+/**
+ * Staleness check (ROADMAP section 8, scenario 4), run while holding the app's deploy lock.
+ * Every deployment has an "intent time": for a build, when the build was queued (the push
+ * it came from); for a rollback or redeploy, when the user asked for it. A pending
+ * deployment is stale when the active one has a later intent time: a newer push, or a
+ * rollback the user asked for after this build was queued, is already live and must not be
+ * replaced by an older intent. A redeploy is also stale once a different build is live:
+ * it was meant to restart the version that was live when the user asked.
+ */
+export async function isDeployStale(db: Database, deploymentId: string): Promise<boolean> {
+  const result = await db.execute<{ stale: boolean }>(sql`
+    select exists (
+      select 1
+      from deployments t
+      join builds tb on tb.id = t.build_id
+      join deployments a on a.app_id = t.app_id and a.status = 'active'
+      join builds ab on ab.id = a.build_id
+      where t.id = ${deploymentId}
+        and (
+          (case when a.kind = 'build' then ab.queued_at else a.created_at end)
+            > (case when t.kind = 'build' then tb.queued_at else t.created_at end)
+          or (t.kind = 'redeploy' and a.build_id <> t.build_id)
+        )
+    ) as stale
+  `);
+  return result.rows[0]?.stale === true;
+}
+
+/** What a deploy needs to know about the app, read while holding its deploy lock. */
+export interface DeployApp {
+  readonly status: "active" | "deleting";
+  readonly subdomain: string;
+  readonly port: number;
+  readonly healthPath: string;
+}
+
+/**
+ * The app as it is now. Port and health path can change (PATCH) while a build runs; the
+ * deploy uses the current values. Null when the app row is gone.
+ */
+export async function readDeployApp(db: Database, appId: string): Promise<DeployApp | null> {
+  const [row] = await db
+    .select({
+      status: apps.status,
+      subdomain: apps.subdomain,
+      port: apps.port,
+      healthPath: apps.healthPath,
+    })
+    .from(apps)
+    .where(eq(apps.id, appId));
+  return row ?? null;
 }
 
 /**
@@ -230,6 +327,119 @@ export async function finishDeploy(
     }
     return true;
   });
+}
+
+/** A `pending` rollback or redeploy, as the deploy job needs it. */
+export interface RequestedDeployment {
+  readonly id: string;
+  readonly appId: string;
+  readonly buildId: string;
+  readonly kind: "rollback" | "redeploy";
+  readonly imageRef: string;
+}
+
+/**
+ * The rollback or redeploy `deploymentId`, if it is still `pending`. Null otherwise: done,
+ * failed by the reaper, or gone with its app. A job for it then does nothing.
+ */
+export async function pendingRequestedDeployment(
+  db: Database,
+  deploymentId: string,
+): Promise<RequestedDeployment | null> {
+  const [row] = await db
+    .select({
+      id: deployments.id,
+      appId: deployments.appId,
+      buildId: deployments.buildId,
+      kind: deployments.kind,
+      imageRef: deployments.imageRef,
+    })
+    .from(deployments)
+    .where(
+      and(
+        eq(deployments.id, deploymentId),
+        eq(deployments.status, "pending"),
+        inArray(deployments.kind, ["rollback", "redeploy"]),
+      ),
+    );
+  if (!row || row.kind === "build") return null;
+  return { ...row, kind: row.kind };
+}
+
+/**
+ * A rollback or redeploy `pending → active`, the previous active one `superseded`, in one
+ * transaction (ROADMAP section 8). False, changing nothing, when it is no longer pending.
+ */
+export async function finishRequestedDeployment(
+  db: Database,
+  appId: string,
+  deploymentId: string,
+): Promise<boolean> {
+  try {
+    await db.transaction(async (tx) => {
+      // Superseded first: the partial unique index allows one active deployment per app.
+      await tx
+        .update(deployments)
+        .set({ status: "superseded" })
+        .where(and(eq(deployments.appId, appId), eq(deployments.status, "active")));
+      // The gate, as in every other transition (ADR-0004): one conditional UPDATE. No row
+      // means it is no longer pending, and throwing rolls the supersede back too.
+      const rows = await tx
+        .update(deployments)
+        .set({ status: "active", finishedAt: sql`now()` })
+        .where(and(eq(deployments.id, deploymentId), eq(deployments.status, "pending")))
+        .returning({ id: deployments.id });
+      if (rows.length !== 1) throw new NotPendingError();
+    });
+    return true;
+  } catch (error) {
+    if (error instanceof NotPendingError) return false;
+    throw error;
+  }
+}
+
+/** Rolls back {@link finishRequestedDeployment}'s transaction when the row moved on. */
+class NotPendingError extends Error {}
+
+/** A rollback or redeploy `pending → failed`. False when it was no longer pending. */
+export async function failRequestedDeployment(
+  db: Database,
+  deploymentId: string,
+  message: string,
+): Promise<boolean> {
+  const rows = await db
+    .update(deployments)
+    .set({ status: "failed", errorMessage: cut(message), finishedAt: sql`now()` })
+    .where(and(eq(deployments.id, deploymentId), eq(deployments.status, "pending")))
+    .returning({ id: deployments.id });
+  return rows.length === 1;
+}
+
+/**
+ * Rollbacks and redeploys still `pending` after `olderThanSeconds`, oldest first, with their
+ * age. The reconciler re-adds their jobs; past the give-up age the reaper fails them.
+ */
+export async function stalePendingRequests(
+  db: Database,
+  olderThanSeconds: number,
+): Promise<{ id: string; appId: string; ageSeconds: number }[]> {
+  const rows = await db
+    .select({
+      id: deployments.id,
+      appId: deployments.appId,
+      ageSeconds: sql<number>`extract(epoch from now() - ${deployments.createdAt})::float8`,
+    })
+    .from(deployments)
+    .where(
+      and(
+        eq(deployments.status, "pending"),
+        inArray(deployments.kind, ["rollback", "redeploy"]),
+        lt(deployments.createdAt, sql`now() - make_interval(secs => ${olderThanSeconds})`),
+      ),
+    )
+    .orderBy(deployments.createdAt)
+    .limit(500);
+  return rows;
 }
 
 /** Message the reaper writes on builds whose worker stopped sending heartbeats. */

@@ -129,3 +129,24 @@ export async function deploymentsOf(client: DbClient, appId: string) {
 
 export const digestRef = (appId: string, hex = "b") =>
   `localhost:5000/liman/app-${appId}@sha256:${hex.repeat(64)}`;
+
+/** A `pending` rollback or redeploy of `buildId`, asked for `secondsAgo`. */
+export async function seedRequest(
+  client: DbClient,
+  appId: string,
+  buildId: string,
+  options: { kind?: "rollback" | "redeploy"; secondsAgo?: number; imageRef?: string } = {},
+) {
+  const [row] = await client.db
+    .insert(deployments)
+    .values({
+      appId,
+      buildId,
+      kind: options.kind ?? "rollback",
+      imageRef: options.imageRef ?? digestRef(appId),
+      createdAt: sql`now() - make_interval(secs => ${options.secondsAgo ?? 0})`,
+    })
+    .returning();
+  if (!row) throw new Error("no deployment");
+  return row;
+}

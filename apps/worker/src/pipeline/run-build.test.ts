@@ -2,16 +2,17 @@
  * The build pipeline against a real Postgres, with the fake Builder and Deployer
  * (ROADMAP section 14). Timings are shortened; the logic is the same as in production.
  */
-import { buildLogs, builds, envVars } from "@liman/db";
+import { apps, buildLogs, builds, envVars } from "@liman/db";
 import type { BuildLogMessage } from "@liman/shared";
 import { asc, eq } from "drizzle-orm";
 import { pino } from "pino";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Builder } from "../builders/builder.js";
+import type { Deployer } from "../deployers/deployer.js";
 import { createFakeBuilder } from "../builders/fake.js";
-import { DOCKER_DEPLOYER_PENDING_MESSAGE, createDockerDeployer } from "../deployers/docker.js";
 import { createFakeDeployer } from "../deployers/fake.js";
 import { createBuildLogs } from "../logs/writer.js";
+import { LOCK_WAIT_MESSAGE, STALE_MESSAGE } from "./deploy.js";
 import {
   deploymentsOf,
   getBuild,
@@ -51,13 +52,14 @@ afterAll(async () => {
 beforeEach(async () => {
   await truncateAll(testDb.client);
   fakeBuilder.set({});
-  fakeDeployer.set({});
+  fakeDeployer.reset();
   flags.clear();
 });
 
 function deps(overrides: Partial<PipelineDeps> = {}): PipelineDeps {
   return {
     db: testDb.client.db,
+    pool: testDb.client.pool,
     cancelFlags: { isSet: (id) => Promise.resolve(flags.has(id)) },
     builder: fakeBuilder.builder,
     deployer: fakeDeployer.deployer,
@@ -85,6 +87,32 @@ async function waitForStatus(id: string, status: string, timeoutMs = 5_000) {
   }
   throw new Error(`build ${id} never reached ${status}`);
 }
+
+/** A real log writer whose published messages are kept in memory. */
+function recordedLogs() {
+  const messages: BuildLogMessage[] = [];
+  const store = createBuildLogs({
+    db: testDb.client.db,
+    publisher: {
+      publish(_channel, message) {
+        messages.push(JSON.parse(message) as BuildLogMessage);
+        return Promise.resolve(1);
+      },
+    },
+    logger: pino({ level: "silent" }),
+    flushMs: 10,
+  });
+  return { store, messages };
+}
+
+const logLines = async (buildId: string) =>
+  (
+    await testDb.client.db
+      .select()
+      .from(buildLogs)
+      .where(eq(buildLogs.buildId, buildId))
+      .orderBy(asc(buildLogs.seq))
+  ).map((row) => row.line);
 
 describe("happy path", () => {
   it("goes queued → cloning → building → pushing → deploying → succeeded", async () => {
@@ -187,6 +215,84 @@ describe("claim", () => {
       failedStage: "cloning",
       errorMessage: SUSPENDED_MESSAGE,
     });
+  });
+});
+
+describe("deploy lock and staleness (scenarios 3 and 4)", () => {
+  it("lets a second build wait for the first deploy, then deploys it (scenario 3)", async () => {
+    const { app } = await seedApp(testDb.client);
+    const a = await seedBuild(testDb.client, app.id, { commitSha: "1".repeat(40), secondsAgo: 5 });
+    const b = await seedBuild(testDb.client, app.id, { commitSha: "2".repeat(40) });
+    fakeDeployer.set({ delayMs: 300 });
+    const { store } = recordedLogs();
+
+    const runA = runBuild(deps({ buildLogs: store }), a.id, never());
+    await waitForStatus(a.id, "deploying");
+    const runB = runBuild(deps({ buildLogs: store }), b.id, never());
+
+    expect(await Promise.all([runA, runB])).toEqual(["succeeded", "succeeded"]);
+    expect(fakeDeployer.maxConcurrent()).toBe(1);
+    expect(await logLines(b.id)).toContain(LOCK_WAIT_MESSAGE);
+    const rows = await deploymentsOf(testDb.client, app.id);
+    expect(rows.map((row) => [row.buildId, row.status])).toEqual([
+      [a.id, "superseded"],
+      [b.id, "active"],
+    ]);
+  });
+
+  it("does not deploy an older build once a newer one is live (scenario 4)", async () => {
+    const { app } = await seedApp(testDb.client);
+    const older = await seedBuild(testDb.client, app.id, {
+      commitSha: "1".repeat(40),
+      secondsAgo: 60,
+    });
+    const newer = await seedBuild(testDb.client, app.id, { commitSha: "2".repeat(40) });
+    expect(await runBuild(deps(), newer.id, never())).toBe("succeeded");
+    const deployedBefore = fakeDeployer.deployed.length;
+
+    expect(await runBuild(deps(), older.id, never())).toBe("cancelled");
+    expect(fakeDeployer.deployed).toHaveLength(deployedBefore);
+    expect(await getBuild(testDb.client, older.id)).toMatchObject({
+      status: "cancelled",
+      errorMessage: STALE_MESSAGE,
+    });
+    const rows = await deploymentsOf(testDb.client, app.id);
+    expect(rows.map((row) => [row.buildId, row.status])).toEqual([
+      [newer.id, "active"],
+      [older.id, "failed"],
+    ]);
+  });
+
+  it("does not deploy the build of an app deleted while it was building", async () => {
+    const { app } = await seedApp(testDb.client);
+    const build = await seedBuild(testDb.client, app.id);
+    fakeBuilder.set({ stageMs: 100 });
+    const running = runBuild(deps(), build.id, never());
+    await waitForStatus(build.id, "building");
+    await testDb.client.db.update(apps).set({ status: "deleting" }).where(eq(apps.id, app.id));
+
+    expect(await running).toBe("cancelled");
+    expect(await getBuild(testDb.client, build.id)).toMatchObject({
+      status: "cancelled",
+      errorMessage: APP_DELETING_MESSAGE,
+    });
+    expect(await deploymentsOf(testDb.client, app.id)).toHaveLength(0);
+  });
+
+  it("re-checks the app under the lock: deleted while waiting for it", async () => {
+    const { app } = await seedApp(testDb.client);
+    const a = await seedBuild(testDb.client, app.id, { commitSha: "1".repeat(40), secondsAgo: 5 });
+    const b = await seedBuild(testDb.client, app.id, { commitSha: "2".repeat(40) });
+    fakeDeployer.set({ delayMs: 300 });
+    const runA = runBuild(deps(), a.id, never());
+    await waitForStatus(a.id, "deploying");
+    const runB = runBuild(deps(), b.id, never());
+    await waitForStatus(b.id, "deploying");
+    await testDb.client.db.update(apps).set({ status: "deleting" }).where(eq(apps.id, app.id));
+
+    expect(await Promise.all([runA, runB])).toEqual(["succeeded", "cancelled"]);
+    expect((await getBuild(testDb.client, b.id)).errorMessage).toBe(APP_DELETING_MESSAGE);
+    expect(fakeDeployer.deployed.map((spec) => spec.buildId)).not.toContain(b.id);
   });
 });
 
@@ -316,23 +422,67 @@ describe("failures", () => {
     });
   });
 
-  it("fails in deploying with a clear message until the Docker deployer exists (1.5)", async () => {
+  it("keeps the old version serving when the new one fails its health check", async () => {
     const { app } = await seedApp(testDb.client);
-    const build = await seedBuild(testDb.client, app.id);
-    expect(await runBuild(deps({ deployer: createDockerDeployer() }), build.id, never())).toBe(
-      "failed",
-    );
-    const row = await getBuild(testDb.client, build.id);
-    expect(row).toMatchObject({
-      status: "failed",
-      failedStage: "deploying",
-      errorMessage: DOCKER_DEPLOYER_PENDING_MESSAGE,
+    const first = await seedBuild(testDb.client, app.id, {
+      commitSha: "1".repeat(40),
+      secondsAgo: 5,
     });
-    // The image is pushed and recorded, ready for a deploy later.
-    expect(row.imageRef).toContain("@sha256:");
-    expect(await deploymentsOf(testDb.client, app.id)).toEqual([
-      expect.objectContaining({ status: "failed" }),
-    ]);
+    await runBuild(deps(), first.id, never());
+    const [live] = await deploymentsOf(testDb.client, app.id);
+
+    const second = await seedBuild(testDb.client, app.id, { commitSha: "2".repeat(40) });
+    fakeDeployer.set({ failWith: "Health check failed" });
+    expect(await runBuild(deps(), second.id, never())).toBe("failed");
+
+    expect(fakeDeployer.serving.get(app.id)).toBe(live?.id);
+    expect([...fakeDeployer.containers.keys()]).toEqual([live?.id]);
+  });
+
+  it("sends traffic back when the database no longer takes the new deployment", async () => {
+    const { app } = await seedApp(testDb.client);
+    const first = await seedBuild(testDb.client, app.id, {
+      commitSha: "1".repeat(40),
+      secondsAgo: 5,
+    });
+    await runBuild(deps(), first.id, never());
+    const [live] = await deploymentsOf(testDb.client, app.id);
+
+    const second = await seedBuild(testDb.client, app.id, { commitSha: "2".repeat(40) });
+    // The build is taken away (as by the reaper) while the new version comes up, and the
+    // slow heartbeat has not noticed yet: only the final transaction sees it.
+    const racing: Deployer = {
+      ...fakeDeployer.deployer,
+      async deploy(spec, hooks) {
+        await testDb.client.db
+          .update(builds)
+          .set({ status: "failed", failedStage: "deploying", errorMessage: "worker lost" })
+          .where(eq(builds.id, second.id));
+        return fakeDeployer.deployer.deploy(spec, hooks);
+      },
+    };
+    expect(
+      await runBuild(deps({ deployer: racing, timing: SLOW_HEARTBEAT }), second.id, never()),
+    ).toBe("lost");
+    expect(fakeDeployer.reverted).toHaveLength(1);
+    expect(fakeDeployer.serving.get(app.id)).toBe(live?.id);
+    expect([...fakeDeployer.containers.keys()]).toEqual([live?.id]);
+  });
+
+  it("stops the old version only after the new deployment is recorded", async () => {
+    const { app } = await seedApp(testDb.client);
+    const first = await seedBuild(testDb.client, app.id, {
+      commitSha: "1".repeat(40),
+      secondsAgo: 5,
+    });
+    await runBuild(deps(), first.id, never());
+    const second = await seedBuild(testDb.client, app.id, { commitSha: "2".repeat(40) });
+    await runBuild(deps(), second.id, never());
+
+    const rows = await deploymentsOf(testDb.client, app.id);
+    const active = rows.find((row) => row.status === "active");
+    expect(fakeDeployer.serving.get(app.id)).toBe(active?.id);
+    expect([...fakeDeployer.containers.keys()]).toEqual([active?.id]);
   });
 });
 
@@ -420,32 +570,6 @@ describe("shutdown and lost builds", () => {
 });
 
 describe("build log", () => {
-  /** A real log writer whose published messages are kept in memory. */
-  function recordedLogs() {
-    const messages: BuildLogMessage[] = [];
-    const store = createBuildLogs({
-      db: testDb.client.db,
-      publisher: {
-        publish(_channel, message) {
-          messages.push(JSON.parse(message) as BuildLogMessage);
-          return Promise.resolve(1);
-        },
-      },
-      logger: pino({ level: "silent" }),
-      flushMs: 10,
-    });
-    return { store, messages };
-  }
-
-  const lines = async (buildId: string) =>
-    (
-      await testDb.client.db
-        .select()
-        .from(buildLogs)
-        .where(eq(buildLogs.buildId, buildId))
-        .orderBy(asc(buildLogs.seq))
-    ).map((row) => row.line);
-
   async function addEnv(appId: string, key: string, value: string) {
     await testDb.client.db
       .insert(envVars)
@@ -458,7 +582,7 @@ describe("build log", () => {
     const { store, messages } = recordedLogs();
     expect(await runBuild(deps({ buildLogs: store }), build.id, never())).toBe("succeeded");
 
-    expect(await lines(build.id)).toEqual([
+    expect(await logLines(build.id)).toEqual([
       "fake cloning",
       "▶ building",
       "fake building",
@@ -480,8 +604,8 @@ describe("build log", () => {
     const { store } = recordedLogs();
     await runBuild(deps({ buildLogs: store }), build.id, never());
 
-    expect(await lines(build.id)).toContain("echo **** done");
-    expect((await lines(build.id)).join(" ")).not.toContain("tok-123456789");
+    expect(await logLines(build.id)).toContain("echo **** done");
+    expect((await logLines(build.id)).join(" ")).not.toContain("tok-123456789");
     expect(fakeBuilder.runs.at(-1)?.maskSecrets).toEqual(["tok-123456789"]);
   });
 
@@ -504,7 +628,7 @@ describe("build log", () => {
       errorMessage: ENV_DECRYPT_MESSAGE,
     });
     expect(fakeBuilder.runs).toHaveLength(runsBefore);
-    expect(await lines(build.id)).toEqual([ENV_DECRYPT_MESSAGE]);
+    expect(await logLines(build.id)).toEqual([ENV_DECRYPT_MESSAGE]);
     expect(messages.at(-1)).toEqual({ type: "end", status: "failed" });
   });
 

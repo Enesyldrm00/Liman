@@ -29,7 +29,12 @@ export interface BuildJob {
   buildId: string;
 }
 
-export type PipelineJob = CleanupAppJob | BuildJob;
+/** `deploy`: carry out a `pending` rollback or redeploy (no build; ROADMAP 1.5). */
+export interface DeployJob {
+  deploymentId: string;
+}
+
+export type PipelineJob = CleanupAppJob | BuildJob | DeployJob;
 
 /**
  * Redis key the API sets to ask the worker to stop an active build (ROADMAP section 9).

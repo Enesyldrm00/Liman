@@ -1,0 +1,1 @@
+ALTER TABLE "apps" ADD COLUMN "env_changed_at" timestamp with time zone;

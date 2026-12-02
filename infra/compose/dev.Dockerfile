@@ -10,6 +10,10 @@ RUN apk add --no-cache git docker-cli docker-cli-buildx \
   && mkdir /repo \
   && chown node:node /repo
 
+# An empty named volume mounted here (the worker's Traefik routes, ADR-0008) takes over this
+# owner, so the worker writes it without being root.
+RUN mkdir -p /traefik/dynamic && chown node:node /traefik/dynamic
+
 # Run as the unprivileged "node" user; it owns /repo so tools like Vite can write temp files.
 USER node
 WORKDIR /repo

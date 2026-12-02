@@ -73,15 +73,31 @@ services:
   traefik:
     image: traefik:v3.7.20
     restart: unless-stopped
+    # Only :80 is published. The dashboard and API (:8080) answer liman-internal only, and
+    # requests from the host do not come from that network, so publishing it would serve 403s.
     ports:
       - "80:80"
-      # Dashboard is reachable only from this machine.
-      - "127.0.0.1:8080:8080"
     volumes:
       - ../traefik/traefik.yml:/etc/traefik/traefik.yml:ro
-      - ../traefik/dynamic:/traefik/dynamic:ro
+      # App routes, written by the worker (ADR-0008).
+      - traefik-dynamic:/traefik/dynamic:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
-    networks: [liman-internal, liman-apps]
+    labels:
+      # Dashboard and API on the "traefik" entry point, for liman-internal only: Traefik
+      # sits on liman-apps too, and apps must not read Liman's routing (0.11 audit).
+      traefik.enable: "true"
+      traefik.http.routers.traefik-api.entrypoints: traefik
+      traefik.http.routers.traefik-api.rule: PathPrefix(`/api`) || PathPrefix(`/dashboard`)
+      traefik.http.routers.traefik-api.service: api@internal
+      traefik.http.routers.traefik-api.middlewares: internal-only
+      traefik.http.middlewares.internal-only.ipallowlist.sourcerange: 10.89.0.128/25
+    networks:
+      liman-internal:
+        # Resolves on liman-internal only. "traefik" also resolves on liman-apps, so a
+        # container on both networks (the worker) could reach the API from its liman-apps
+        # address and be refused by the allow list above.
+        aliases: [traefik-internal]
+      liman-apps: {}
 
   migrate:
     <<: *dev-app
@@ -156,6 +172,13 @@ services:
       BUILD_TIMEOUT_SECONDS: ${BUILD_TIMEOUT_SECONDS:-600}
       BUILDER: ${BUILDER:-docker}
       DEPLOYER: ${DEPLOYER:-docker}
+      # Deploys (ROADMAP 1.5).
+      LIMAN_BASE_DOMAIN: ${LIMAN_BASE_DOMAIN:-localhost}
+      DEPLOY_HEALTH_TIMEOUT_SECONDS: ${DEPLOY_HEALTH_TIMEOUT_SECONDS:-60}
+      APP_DEFAULT_MEMORY_MB: ${APP_DEFAULT_MEMORY_MB:-256}
+      APP_DEFAULT_CPUS: ${APP_DEFAULT_CPUS:-0.5}
+      TRAEFIK_DYNAMIC_DIR: /traefik/dynamic
+      TRAEFIK_API_URL: http://traefik-internal:8080
       # The host's Docker daemon pushes the images, and it reaches the registry through the
       # port published on the host's loopback (plain http is allowed for localhost).
       REGISTRY_HOST: localhost:5000
@@ -164,6 +187,10 @@ services:
       # Builds and (from 1.5) app containers go through the host's Docker daemon. Access to
       # this socket is root on the host, read-only mount or not (ADR-0006). Phase 2 drops it.
       - /var/run/docker.sock:/var/run/docker.sock
+      # Traefik's dynamic directory: the worker writes one route file per app (ADR-0008).
+      # A named volume, not a host folder: file watching across a bind mount is unreliable
+      # on Docker Desktop, and the files are not part of the repository.
+      - traefik-dynamic:/traefik/dynamic
     # The socket is root:root 0660 on Docker Desktop; group 0 lets the unprivileged "node"
     # user open it without running the worker as root. On a Linux host use the gid of the
     # socket's group (`stat -c %g /var/run/docker.sock`).
@@ -237,9 +264,17 @@ secrets:
     file: ../../secrets/app.pem
 
 networks:
-  # Liman's own services. User apps never join this network.
+  # Liman's own services. User apps never join this network. A fixed subnet, because
+  # Traefik's API allows this network only (internal-only above). Containers get addresses
+  # from the upper half, which is what the allow list names: the gateway (10.89.0.1), the
+  # address the host's own connections come from on Linux, stays outside it. If it clashes
+  # with a network of yours, change both places; an existing network needs `pnpm stack:down`.
   liman-internal:
     name: liman-internal
+    ipam:
+      config:
+        - subnet: 10.89.0.0/24
+          ip_range: 10.89.0.128/25
   # User apps (Phase 1), Traefik and the worker.
   liman-apps:
     name: liman-apps
@@ -248,6 +283,7 @@ networks:
     name: liman-webhooks
 
 volumes:
+  traefik-dynamic:
   pgdata:
   redisdata:
   registrydata:

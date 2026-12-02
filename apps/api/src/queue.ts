@@ -6,7 +6,10 @@ import {
 } from "@liman/shared";
 import { Queue } from "bullmq";
 
-/** What the API puts on the pipeline queue: `cleanup-app` (1.1) and `build` (1.2). */
+/**
+ * What the API puts on the pipeline queue: `cleanup-app` (1.1), `build` (1.2) and `deploy`
+ * (rollback and redeploy, 1.5).
+ */
 export interface PipelineQueue {
   /**
    * Adds a `build` job per build, job ID = build ID, so adding one twice is a no-op. Called
@@ -14,6 +17,11 @@ export interface PipelineQueue {
    * builds older than 30 seconds (ROADMAP section 8, scenario 8).
    */
   addBuilds(buildIds: readonly string[]): Promise<void>;
+  /**
+   * Adds the `deploy` job of a pending rollback or redeploy; job ID = deployment ID. If it
+   * fails, the worker's reconciler re-adds it after 30 seconds.
+   */
+  addDeployment(deploymentId: string): Promise<void>;
   /**
    * Makes sure a `cleanup-app` job exists for the app. Safe to call again: the job ID is
    * the app ID, so a waiting job is not duplicated, and a job that failed is retried.
@@ -46,6 +54,10 @@ export function pipelineQueueFrom(queue: Queue<PipelineJob, void, JobName>): Pip
           opts: { jobId: buildId },
         })),
       );
+    },
+
+    async addDeployment(deploymentId) {
+      await queue.add("deploy", { deploymentId }, { jobId: deploymentId });
     },
 
     async ensureCleanupApp(appId) {

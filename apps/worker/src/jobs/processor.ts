@@ -1,14 +1,21 @@
-import { PIPELINE_QUEUE, type JobName, type PipelineJob, type BuildJob } from "@liman/shared";
+import {
+  PIPELINE_QUEUE,
+  type BuildJob,
+  type CleanupAppJob,
+  type DeployJob,
+  type JobName,
+  type PipelineJob,
+} from "@liman/shared";
 import { Worker, type ConnectionOptions, type Job } from "bullmq";
 import type { Logger } from "pino";
+import { runCleanup, type CleanupOutcome } from "../pipeline/cleanup-app.js";
 import { runBuild, type BuildOutcome, type PipelineDeps } from "../pipeline/run-build.js";
+import { runDeployment, type DeploymentOutcome } from "../pipeline/run-deployment.js";
 
 /** ROADMAP section 9: on SIGTERM running jobs get this long before they are failed. */
 export const SHUTDOWN_GRACE_MS = 30_000;
 
-/** Jobs other than `build` get a worker in 1.5; until then they fail and can be retried. */
-export const NOT_YET_MESSAGE = (name: string) =>
-  `"${name}" jobs are not handled yet; they arrive in ROADMAP 1.5`;
+export type JobOutcome = BuildOutcome | DeploymentOutcome | CleanupOutcome;
 
 export interface PipelineWorker {
   /**
@@ -31,15 +38,22 @@ export function startPipelineWorker(options: PipelineWorkerOptions): PipelineWor
   // Aborted when the shutdown grace period runs out; every running build listens to it.
   const shutdown = new AbortController();
 
-  const processJob = async (job: Job<PipelineJob, BuildOutcome, JobName>) => {
-    if (job.name === "build") {
-      const { buildId } = job.data as BuildJob;
-      return runBuild(options.pipeline, buildId, shutdown.signal);
+  const processJob = async (job: Job<PipelineJob, JobOutcome, JobName>): Promise<JobOutcome> => {
+    switch (job.name) {
+      case "build":
+        return runBuild(options.pipeline, (job.data as BuildJob).buildId, shutdown.signal);
+      case "deploy":
+        return runDeployment(
+          options.pipeline,
+          (job.data as DeployJob).deploymentId,
+          shutdown.signal,
+        );
+      case "cleanup-app":
+        return runCleanup(options.pipeline, (job.data as CleanupAppJob).appId, shutdown.signal);
     }
-    throw new Error(NOT_YET_MESSAGE(job.name));
   };
 
-  const worker = new Worker<PipelineJob, BuildOutcome, JobName>(PIPELINE_QUEUE, processJob, {
+  const worker = new Worker<PipelineJob, JobOutcome, JobName>(PIPELINE_QUEUE, processJob, {
     connection: options.connection,
     concurrency: options.concurrency,
   });

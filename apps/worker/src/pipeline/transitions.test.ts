@@ -19,13 +19,22 @@ import {
   failBuild,
   finishDeploy,
   heartbeat,
+  isDeployStale,
   reapLostBuilds,
+  skipBuildDeploy,
   staleQueuedBuilds,
   startDeploy,
+  type StartDeployResult,
 } from "./transitions.js";
 
 let testDb: TestDb;
 const db = () => testDb.client.db;
+
+/** The deployment ID of a started deploy; fails the test otherwise. */
+function started(result: StartDeployResult): string {
+  if (result.kind !== "started") throw new Error(`deploy not started: ${result.kind}`);
+  return result.deploymentId;
+}
 
 beforeAll(async () => {
   testDb = await startTestDb();
@@ -160,15 +169,14 @@ describe("deploy transitions", () => {
     const ids: string[] = [];
     for (const hex of ["1", "2"]) {
       const build = await seedBuild(testDb.client, app.id, { status: "pushing" });
-      const deploymentId = await startDeploy(db(), build, digestRef(app.id, hex));
-      expect(deploymentId).not.toBeNull();
+      const deploymentId = started(await startDeploy(db(), build, digestRef(app.id, hex)));
       expect(await getBuild(testDb.client, build.id)).toMatchObject({
         status: "deploying",
         imageRef: digestRef(app.id, hex),
       });
-      expect(await finishDeploy(db(), build, deploymentId ?? "")).toBe(true);
+      expect(await finishDeploy(db(), build, deploymentId)).toBe(true);
       expect((await getBuild(testDb.client, build.id)).status).toBe("succeeded");
-      ids.push(deploymentId ?? "");
+      ids.push(deploymentId);
     }
 
     const rows = await deploymentsOf(testDb.client, app.id);
@@ -181,17 +189,124 @@ describe("deploy transitions", () => {
   it("does nothing when the build left its stage", async () => {
     const { app } = await seedApp(testDb.client);
     const build = await seedBuild(testDb.client, app.id, { status: "failed" });
-    expect(await startDeploy(db(), build, digestRef(app.id))).toBeNull();
+    expect(await startDeploy(db(), build, digestRef(app.id))).toEqual({ kind: "lost" });
     expect(await deploymentsOf(testDb.client, app.id)).toHaveLength(0);
 
     const deploying = await seedBuild(testDb.client, app.id, { status: "pushing" });
-    const deploymentId = await startDeploy(db(), deploying, digestRef(app.id));
+    const deploymentId = started(await startDeploy(db(), deploying, digestRef(app.id)));
     await failBuild(db(), deploying.id, "deploying", "health check failed");
-    expect(await finishDeploy(db(), deploying, deploymentId ?? "")).toBe(false);
+    expect(await finishDeploy(db(), deploying, deploymentId)).toBe(false);
     // The pending deployment failed together with its build.
     expect(await deploymentsOf(testDb.client, app.id)).toEqual([
       expect.objectContaining({ status: "failed", errorMessage: "health check failed" }),
     ]);
+  });
+});
+
+describe("deploy guards (1.5)", () => {
+  it("does not start the deploy of an app being deleted", async () => {
+    const { app } = await seedApp(testDb.client, { status: "deleting" });
+    const build = await seedBuild(testDb.client, app.id, { status: "pushing" });
+    expect(await startDeploy(db(), build, digestRef(app.id))).toEqual({ kind: "app_deleting" });
+    expect((await getBuild(testDb.client, build.id)).status).toBe("pushing");
+    expect(await deploymentsOf(testDb.client, app.id)).toHaveLength(0);
+  });
+
+  it("skipBuildDeploy cancels the build and fails its pending deployment together", async () => {
+    const { app } = await seedApp(testDb.client);
+    const build = await seedBuild(testDb.client, app.id, { status: "pushing" });
+    started(await startDeploy(db(), build, digestRef(app.id)));
+    expect(await skipBuildDeploy(db(), build.id, "newer is live")).toBe(true);
+    expect(await getBuild(testDb.client, build.id)).toMatchObject({
+      status: "cancelled",
+      errorMessage: "newer is live",
+    });
+    expect(await deploymentsOf(testDb.client, app.id)).toEqual([
+      expect.objectContaining({ status: "failed", errorMessage: "newer is live" }),
+    ]);
+    // A second call finds the build no longer deploying.
+    expect(await skipBuildDeploy(db(), build.id, "again")).toBe(false);
+  });
+});
+
+describe("staleness check (scenario 4)", () => {
+  /** A build queued `secondsAgo`, pushed and with a pending deployment. */
+  async function pending(appId: string, secondsAgo: number) {
+    const build = await seedBuild(testDb.client, appId, { status: "pushing", secondsAgo });
+    return { build, deploymentId: started(await startDeploy(db(), build, digestRef(appId))) };
+  }
+
+  /** A pending rollback/redeploy of `buildId`, asked for `secondsAgo`. */
+  async function request(
+    appId: string,
+    buildId: string,
+    kind: "rollback" | "redeploy",
+    secondsAgo: number,
+  ) {
+    const result = await testDb.client.pool.query<{ id: string }>(
+      `insert into deployments (app_id, build_id, kind, image_ref, created_at)
+       values ($1, $2, $3, $4, now() - make_interval(secs => $5)) returning id`,
+      [appId, buildId, kind, digestRef(appId), secondsAgo],
+    );
+    const id = result.rows[0]?.id;
+    if (!id) throw new Error("no deployment");
+    return id;
+  }
+
+  it("is not stale with nothing live, or with an older build live", async () => {
+    const { app } = await seedApp(testDb.client);
+    const older = await pending(app.id, 60);
+    const newer = await pending(app.id, 30);
+    expect(await isDeployStale(db(), older.deploymentId)).toBe(false);
+    expect(await finishDeploy(db(), older.build, older.deploymentId)).toBe(true);
+    expect(await isDeployStale(db(), newer.deploymentId)).toBe(false);
+  });
+
+  it("is stale when a build queued later is already live", async () => {
+    const { app } = await seedApp(testDb.client);
+    const a = await pending(app.id, 60);
+    const b = await pending(app.id, 30);
+    expect(await finishDeploy(db(), b.build, b.deploymentId)).toBe(true);
+    expect(await isDeployStale(db(), a.deploymentId)).toBe(true);
+  });
+
+  it("does not let a build queued before a rollback replace it, but one queued after does", async () => {
+    const { app } = await seedApp(testDb.client);
+    const old = await pending(app.id, 300);
+    expect(await finishDeploy(db(), old.build, old.deploymentId)).toBe(true);
+    const before = await pending(app.id, 120);
+    const rollback = await request(app.id, old.build.id, "rollback", 60);
+    const after = await pending(app.id, 10);
+    await testDb.client.pool.query("update deployments set status = 'superseded' where id = $1", [
+      old.deploymentId,
+    ]);
+    await testDb.client.pool.query("update deployments set status = 'active' where id = $1", [
+      rollback,
+    ]);
+    expect(await isDeployStale(db(), before.deploymentId)).toBe(true);
+    expect(await isDeployStale(db(), after.deploymentId)).toBe(false);
+  });
+
+  it("goes ahead with a rollback asked for after the live build was queued", async () => {
+    const { app } = await seedApp(testDb.client);
+    const old = await pending(app.id, 300);
+    expect(await finishDeploy(db(), old.build, old.deploymentId)).toBe(true);
+    const live = await pending(app.id, 120);
+    expect(await finishDeploy(db(), live.build, live.deploymentId)).toBe(true);
+    const rollback = await request(app.id, old.build.id, "rollback", 10);
+    expect(await isDeployStale(db(), rollback)).toBe(false);
+  });
+
+  it("drops a redeploy once a different build went live", async () => {
+    const { app } = await seedApp(testDb.client);
+    const a = await pending(app.id, 300);
+    expect(await finishDeploy(db(), a.build, a.deploymentId)).toBe(true);
+    const redeploy = await request(app.id, a.build.id, "redeploy", 10);
+    expect(await isDeployStale(db(), redeploy)).toBe(false);
+    // A build queued earlier goes live before the redeploy got the lock.
+    const b = await pending(app.id, 120);
+    expect(await finishDeploy(db(), b.build, b.deploymentId)).toBe(true);
+    expect(await isDeployStale(db(), redeploy)).toBe(true);
   });
 });
 

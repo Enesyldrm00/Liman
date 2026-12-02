@@ -58,7 +58,6 @@ pnpm stack:down
 | -------------------------- | ------------------------------------------------------------------------------------------- |
 | http://liman.localhost     | Panel                                                                                       |
 | http://liman.localhost/api | API                                                                                         |
-| http://127.0.0.1:8080      | Traefik dashboard (local only)                                                              |
 | `localhost:5433`           | Postgres, user `liman`, password `POSTGRES_PASSWORD` (only with `pnpm stack:up:host-ports`) |
 | `localhost:6379`           | Redis, password `REDIS_PASSWORD` (only with `pnpm stack:up:host-ports`)                     |
 | `localhost:5000`           | Registry                                                                                    |
