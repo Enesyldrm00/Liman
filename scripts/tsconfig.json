@@ -1,0 +1,12 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": false,
+    "declaration": false,
+    "noEmit": true,
+    // Resolve workspace packages to their TypeScript sources; these scripts run with tsx
+    // and are never built.
+    "customConditions": ["liman-source"]
+  },
+  "include": ["e2e", "vitest.config.ts"]
+}

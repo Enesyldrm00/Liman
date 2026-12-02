@@ -1,6 +1,7 @@
 packages:
   - "apps/*"
   - "packages/*"
+  - "scripts"
 
 # esbuild (used by tsx and vite) runs a postinstall script to verify its native binary.
 # cpu-features, protobufjs and ssh2 come with testcontainers, msgpackr-extract with bullmq;
