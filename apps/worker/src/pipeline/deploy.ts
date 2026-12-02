@@ -1,9 +1,11 @@
-import { errorFields, type Database, type DbClient, type EnvCipher } from "@liman/db";
+import { deployments, errorFields, type Database, type DbClient, type EnvCipher } from "@liman/db";
+import { eq } from "drizzle-orm";
 import type { Logger } from "pino";
 import type { Deployer } from "../deployers/deployer.js";
 import type { LineSink } from "../logs/lines.js";
 import { acquireAppLock } from "./deploy-lock.js";
 import { loadEnv } from "./env-secrets.js";
+import { StepError } from "./errors.js";
 import { isDeployStale, readDeployApp } from "./transitions.js";
 
 // The deploy step shared by builds and by rollback/redeploy jobs (ROADMAP 1.5, section 8):
@@ -12,6 +14,8 @@ import { isDeployStale, readDeployApp } from "./transitions.js";
 
 export const LOCK_WAIT_MESSAGE = "Waiting for another deploy of this app to finish";
 export const STALE_MESSAGE = "Skipped: a newer version of this app is already live";
+export const LOCK_LOST_MESSAGE =
+  "Lost the app's deploy lock (the database connection dropped); the new version was not kept";
 
 export interface DeployStepDeps {
   db: Database;
@@ -88,12 +92,37 @@ export async function runDeployStep(
     );
     // The new version is serving; the old one still runs. The database decides which one
     // stays (ROADMAP section 8): only after the transaction is the old one stopped.
+    if (lock.lost()) {
+      // Another deploy of this app may be running now; recording ours could make it live
+      // next to that one, and either could retire the other's container.
+      await revert(deps, target, switched);
+      throw new StepError(LOCK_LOST_MESSAGE);
+    }
     let recorded: boolean;
     try {
       recorded = await hooks.finish();
     } catch (error) {
-      await revert(deps, target, switched);
-      throw error;
+      // The COMMIT may have gone through with only its answer lost: read the row back
+      // before undoing anything (1.5 review).
+      const status = await deploymentStatus(deps.db, target.deploymentId);
+      if (status === "active") {
+        deps.logger.warn(
+          { appId: target.appId, deploymentId: target.deploymentId, ...errorFields(error) },
+          "the deployment was recorded although its transaction reported an error",
+        );
+        recorded = true;
+      } else if (status === "unknown") {
+        // Both versions are healthy and the old one still runs: leave them be. The next
+        // deploy or the startup reconcile makes what runs match the database.
+        deps.logger.error(
+          { appId: target.appId, deploymentId: target.deploymentId, ...errorFields(error) },
+          "could not tell whether the deployment was recorded; leaving both versions running",
+        );
+        throw error;
+      } else {
+        await revert(deps, target, switched);
+        throw error;
+      }
     }
     if (!recorded) {
       await revert(deps, target, switched);
@@ -128,5 +157,18 @@ async function revert(
       { appId: target.appId, deploymentId: target.deploymentId, ...errorFields(error) },
       "could not revert a deploy the database did not record",
     );
+  }
+}
+
+/** The deployment's status now; "unknown" when the database cannot be read either. */
+async function deploymentStatus(db: Database, deploymentId: string): Promise<string | null> {
+  try {
+    const [row] = await db
+      .select({ status: deployments.status })
+      .from(deployments)
+      .where(eq(deployments.id, deploymentId));
+    return row?.status ?? null;
+  } catch {
+    return "unknown";
   }
 }

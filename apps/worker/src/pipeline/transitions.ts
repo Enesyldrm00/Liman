@@ -375,24 +375,31 @@ export async function finishRequestedDeployment(
   appId: string,
   deploymentId: string,
 ): Promise<boolean> {
-  return db.transaction(async (tx) => {
-    const [row] = await tx
-      .select({ status: deployments.status })
-      .from(deployments)
-      .where(eq(deployments.id, deploymentId))
-      .for("update");
-    if (row?.status !== "pending") return false;
-    await tx
-      .update(deployments)
-      .set({ status: "superseded" })
-      .where(and(eq(deployments.appId, appId), eq(deployments.status, "active")));
-    await tx
-      .update(deployments)
-      .set({ status: "active", finishedAt: sql`now()` })
-      .where(eq(deployments.id, deploymentId));
+  try {
+    await db.transaction(async (tx) => {
+      // Superseded first: the partial unique index allows one active deployment per app.
+      await tx
+        .update(deployments)
+        .set({ status: "superseded" })
+        .where(and(eq(deployments.appId, appId), eq(deployments.status, "active")));
+      // The gate, as in every other transition (ADR-0004): one conditional UPDATE. No row
+      // means it is no longer pending, and throwing rolls the supersede back too.
+      const rows = await tx
+        .update(deployments)
+        .set({ status: "active", finishedAt: sql`now()` })
+        .where(and(eq(deployments.id, deploymentId), eq(deployments.status, "pending")))
+        .returning({ id: deployments.id });
+      if (rows.length !== 1) throw new NotPendingError();
+    });
     return true;
-  });
+  } catch (error) {
+    if (error instanceof NotPendingError) return false;
+    throw error;
+  }
 }
+
+/** Rolls back {@link finishRequestedDeployment}'s transaction when the row moved on. */
+class NotPendingError extends Error {}
 
 /** A rollback or redeploy `pending → failed`. False when it was no longer pending. */
 export async function failRequestedDeployment(

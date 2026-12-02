@@ -12,6 +12,11 @@ export const LOCK_POLL_MS = 500;
 export interface AppLock {
   /** Releases the lock and returns the connection to the pool. Safe to call twice. */
   release(): Promise<void>;
+  /**
+   * True once the lock's connection broke: Postgres ended the session, so the lock is gone
+   * and another worker may hold it now (1.5 review).
+   */
+  lost(): boolean;
 }
 
 /** `pg_try_advisory_lock` takes a bigint; the app ID is hashed into one. */
@@ -58,6 +63,7 @@ export async function acquireAppLock(
 
   let released = false;
   return {
+    lost: () => broken !== undefined,
     async release() {
       if (released) return;
       released = true;
