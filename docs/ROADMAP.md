@@ -2,7 +2,7 @@
 
 > **Tek cümle:** `git push` edildiğinde imajı kendiliğinden build edip deploy eden ve uygulamayı kendi subdomain'inde yayına alan, kendi sunucunda çalışan küçük bir Vercel/Railway.
 >
-> **Repo**: Enesyldrm00/Liman-Mini-Pass · **Ana dil:** TypeScript · **Kategori:** DevOps + Backend
+> **Repo**: Enesyldrm00/Liman · **Ana dil:** TypeScript · **Kategori:** DevOps + Backend
 > **Belge sürümü:** v2
 
 ---

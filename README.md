@@ -1,6 +1,6 @@
 # Liman
 
-[![CI](https://github.com/Enesyldrm00/Liman-Mini-Pass/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Enesyldrm00/Liman-Mini-Pass/actions/workflows/ci.yml)
+[![CI](https://github.com/Enesyldrm00/Liman/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Enesyldrm00/Liman/actions/workflows/ci.yml)
 
 A small self-hosted PaaS: push to GitHub, Liman builds the image, deploys it and serves it on its own subdomain.
 

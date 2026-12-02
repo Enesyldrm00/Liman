@@ -32,7 +32,7 @@ Faz özetleri ve mülakat hazırlığı. Alt bölüm notları önce "Taslak notl
 - Kurulum olayları (ADR-0021): yalnızca var olan satırlar güncelleniyor; `created` satır açmıyor (ADR-0002). `suspend`/`unsuspend` `suspended_at`'i değiştiriyor, `deleted` uygulaması olmayan satırı siliyor; uygulaması olan satır kalıyor ve askıda gibi işaretleniyor, uygulamalar çalışmaya devam ediyor.
 - smee: compose'da `webhooks` profilli `smee` servisi (`pnpm stack:webhooks`), `smee-client` sabit sürümle. Konteynere `.env`'den yalnızca `SMEE_URL` geçiyor.
 - Ölçüm: testte 50 push'ta p95 **19 ms** (hedef 200 ms; uç yalnızca DB ve Redis'e yazıyor, GitHub'a gitmiyor).
-- Uçtan uca (smee üzerinden, GitHub'ın "redeliver" API'siyle): dal silme push'u imzayı geçip 202 `branch_deleted` aldı; Liman-Mini-Pass `main` için geçici bir uygulamayla gerçek bir push teslimatı tek bir `queued` build ve `build` işi açtı; aynı teslimatın tekrarı `duplicate` döndü. Test uygulaması ve build'i sonra silindi.
+- Uçtan uca (smee üzerinden, GitHub'ın "redeliver" API'siyle): dal silme push'u imzayı geçip 202 `branch_deleted` aldı; Liman reposunun `main` dalı için geçici bir uygulamayla gerçek bir push teslimatı tek bir `queued` build ve `build` işi açtı; aynı teslimatın tekrarı `duplicate` döndü. Test uygulaması ve build'i sonra silindi.
 - **Kırılgan noktalar:**
   - smee.io gövdeyi ayrıştırıp yeniden JSON'a çeviriyor; şimdiye kadar baytlar aynı çıktı ve imza tuttu, ama GitHub kaçışlı bir karakter gönderirse (ör. ` `) lokalde 401 görülebilir. Üretimde GitHub doğrudan API'ye gönderiyor.
   - GitHub'ın "Redeliver"ı aynı delivery kimliğini kullanıyor: tekrar gönderilen teslimat `duplicate` olur. Yeniden denemek için yeni commit gerekir.
@@ -53,7 +53,7 @@ Faz özetleri ve mülakat hazırlığı. Alt bölüm notları önce "Taslak notl
   - Repo adı her build'de ID'den sorgulanıyor. Commit SHA ile tek commit çekiliyor (`--depth 1`) ve `.git` siliniyor.
   - Build kökteki düz (symlink olmayan) `Dockerfile` ile, `--no-cache` ve `liman.app-id` / `liman.build-id` label'larıyla yapılıyor. Digest push çıktısından alınıyor; push'tan sonra lokal imaj siliniyor. Saatte bir build önbelleği ve kullanılmayan Liman imajları temizleniyor.
   - GitHub App kodu `packages/github`'a taşındı; API ve worker ortak kullanıyor.
-- **Gerçek stack'te denendi:** Liman-Mini-Pass `main` için geçici bir uygulama açıldı ve build'i elle `queued` olarak eklendi. Reconciler işi kuyruğa koydu, worker gerçek token ile commit'i çekti ve kökte `Dockerfile` olmadığı için build `failed (cloning)` oldu. Token iptal edildi ve loglarda token yok. Build ve push, testte gerçek daemon ve bir registry konteyneriyle doğrulandı.
+- **Gerçek stack'te denendi:** Liman reposunun `main` dalı için geçici bir uygulama açıldı ve build'i elle `queued` olarak eklendi. Reconciler işi kuyruğa koydu, worker gerçek token ile commit'i çekti ve kökte `Dockerfile` olmadığı için build `failed (cloning)` oldu. Token iptal edildi ve loglarda token yok. Build ve push, testte gerçek daemon ve bir registry konteyneriyle doğrulandı.
 - **İnceleme ve denetimin yakaladıkları:**
   - Bir build'in `RUN` adımları `host.docker.internal` üzerinden host'a yayınlanmış Postgres (sabit parola) ve parolasız Redis'e ulaşabiliyordu. Artık ikisi de parolalı ve host'a yayınlanmıyor (`pnpm stack:up:host-ports` ile açılıyor). Yerel `.env`'e `POSTGRES_PASSWORD` / `REDIS_PASSWORD` eklendi.
   - Worker'a `.env`'in tamamı geçiyordu; artık yalnızca kullandığı değişkenler geçiyor.
