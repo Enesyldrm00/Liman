@@ -927,6 +927,9 @@ Ayrı repo, basit bir Node HTTP sunucusu:
 | `TRAEFIK_DYNAMIC_DIR` | /traefik/dynamic | Faz 1 |
 | `TRAEFIK_API_URL` | http://traefik-internal:8080 | Faz 1; worker yeni rotanın yüklendiğini buradan kontrol eder, yalnızca `liman-internal`'dan erişilebilir (ADR-0008) |
 | `APP_DEFAULT_MEMORY_MB` / `APP_DEFAULT_CPUS` | 256 / 0.5 | Faz 1 |
+| `E2E_SESSION` | | Yalnızca e2e betiği; paneldeki `liman_session` çerezinin değeri, repoya girmez (1.6) |
+| `E2E_SAMPLE_REPO` | Enesyldrm00/liman-sample-app | Yalnızca e2e betiği (1.6) |
+| `E2E_BRANCH` | e2e | Yalnızca e2e betiği; hiçbir gerçek uygulamanın kullanmadığı dal (1.6) |
 
 ---
 
