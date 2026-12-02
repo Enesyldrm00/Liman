@@ -114,58 +114,83 @@ Faz özetleri ve mülakat hazırlığı. Alt bölüm notları önce "Taslak notl
   - Webhook'un iptal ettiği kuyruktaki build'in açık akışı ancak heartbeat ile (15–20 sn) kapanıyor. Park alanı önerisi: commit'ten sonra `end` yayınlamak.
   - `EventSource` 401/404/429'da yeniden denemiyor; panel yalnızca "Disconnected" gösteriyor.
 
-### 1.5 — kaldığımız yer
+### 1.5 Deploy (Docker)
 
-Dal: `feat/1.5-deploy`, issue #37. PR açılmadı.
+- **Konteyner (ADR-0008):**
+  - Ad `liman-app-<appId>-<deploymentId>`, ağ `liman-apps`.
+  - Limitler: 256 MB (swap yok), 0.5 CPU, 256 pids.
+  - Güvenlik: privileged yok, `no-new-privileges`. Bütün yetkiler düşürülüyor; yalnızca `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETGID`, `SETUID` ve `NET_BIND_SERVICE` geri veriliyor.
+  - Log rotasyonu 10 MB × 3.
+  - Docker'a CLI değil Engine API ile gidiliyor. Env JSON gövdede taşınıyor; komut satırına ve CLI'nin ortamına girmiyor.
+  - DNS etiketi 63 karakteri geçemediği için sağlık kontrolü ve Traefik kısa bir takma ad kullanıyor: `d-<deploymentId>`.
+- **Sağlık kontrolünü worker yapıyor.** 2 sn'de bir istek, art arda 3 yanıt 200–399 aralığında olmalı, yönlendirme izlenmiyor. Konteyner önce `restart: no` ile açılıyor, sağlıklı olunca `unless-stopped` yapılıyor. Böylece erken çıkışta çıkış kodu doğru kalıyor ve son 50 satır build loguna yazılıyor (gerçek daemon testinde bulundu).
+- **Trafik geçişi:**
+  1. Traefik dosyası geçici dosyaya yazılıp `rename` ile yerine konuyor.
+  2. Worker, Traefik API'sinden yeni upstream'in yüklendiğini kontrol ediyor.
+  3. DB transaction'ı (`active`/`superseded`/`succeeded`) yapılıyor.
+  4. **Ancak bundan sonra** eski konteyner duruyor (SIGTERM, 25 sn).
 
-**Bitenler** (worker ve API testleri yeşil; `DockerDeployer`'ın gerçek daemon testi bir Linux konteynerinde 3 kez geçti):
-- [x] Konteyner: `liman-app-<appId>-<deploymentId>`, `liman-apps`, env çözülüyor ve `PORT` ekleniyor, 256 MB (swap yok), 0.5 CPU, 256 pids, privileged yok, `no-new-privileges`. Docker'a CLI yerine Engine API ile gidiliyor; env JSON gövdede taşınıyor, komut satırına girmiyor. DNS etiketi 63 karakteri geçemediği için sağlık kontrolü ve Traefik kısa bir takma ad kullanıyor: `d-<deploymentId>`.
-- [x] Worker'da sağlık kontrolü: 2 sn'de bir istek, art arda 3 yanıt 200–399 aralığında olmalı, yönlendirme izlenmiyor.
-- [x] Erken çıkış: konteyner önce `restart: no` ile açılıyor, sağlıklı olunca `unless-stopped` yapılıyor. Böylece çıkış kodu doğru kalıyor ve son 50 satır build loguna yazılıyor. Bu sorun gerçek daemon testinde yakalandı.
-- [x] Trafik geçişi: Traefik dosyası geçici dosya + `rename` ile yazılıyor, worker Traefik API'sinden yeni adresin yüklendiğini kontrol ediyor. Eski konteyner (SIGTERM, 25 sn) ancak DB transaction'ından **sonra** durduruluyor; DB kaydı alamazsa route ve konteyner geri alınıyor.
-- [x] Sağlık kontrolü başarısız olursa yeni konteyner siliniyor, eski sürüm çalışmaya devam ediyor, deployment ve build `failed` oluyor.
-- [x] `active`/`superseded`/`succeeded` tek transaction'da.
-- [x] Advisory lock ve eskime kontrolü (senaryo 3 ve 4). `startDeploy` uygulamanın `active` olmasını şart koşuyor; uygulama kilit altında yeniden okunuyor.
-- [x] `GET/POST /api/apps/:id/deployments`: rollback/redeploy, `deploy` işi, uygulama başına aynı anda tek istek (409).
-- [x] `cleanup-app` işi: önce konteynerler ve route, en son uygulama satırı.
-- [x] Kickoff kararları: env'in toplamı en fazla 1 MB; `apps.env_changed_at` alanı (migration 0001); takılan rollback/redeploy kayıtları için reconciler (30 sn) ve zaman aşımı (5 dk, kilit boşsa); startup reconcile.
-
-**Ağ teşhisi (2026-12-01, yurt ağı):**
-- Kısa bir `node:26.12.1-alpine` konteynerinde DNS çalışıyor (`dl-cdn.alpinelinux.org` → Fastly). `apk update` çıktı vermeden 137 ile öldü.
-- `APKINDEX.tar.gz` (528 KB) indirme testi (`wget`, 60 sn sınır) yapıldı. Test betiği repoda değil, scratchpad'de duruyor:
-  - `https://dl-cdn…`: 60 sn'de yalnızca 442 KB indi ve kesildi; gzip "unexpected end of file" verdi. Bu, "format error" hatasının kaynağı.
-  - `http://dl-cdn…`: 27 sn sürdü, sağlam.
-  - `mirror.leaseweb.com` (HTTPS): 33 sn sürdü, sağlam.
-  - `ftp.halifax.rwth-aachen.de` (HTTPS): 58 sn sürdü, sağlam.
-- Gelen dosyalar bozuk değil: boyut doğru, gzip sağlam, araya proxy başlığı girmemiş. Sorun indirmelerin çok yavaş olması (~10–20 KB/s); yavaş indirme yarıda kesilince indeks yarım kalıyor. Kodla ya da mirror'la ilgili bir sorun değil, yurt ağının hızından kaynaklanıyor. Mirror değişikliği yalnızca teşhis içindi, commit'lenmedi.
-- Docker Desktop yeniden başlayınca stack **eski imajlarla** kalktı. Son Dockerfile değişiklikleri (`/traefik/dynamic` satırı) ve dalın son kodu imajlarda yok, `--build` gerekiyor. smee konteyneri de hâlâ çalışıyor ve `liman-webhooks` ağını tutuyor.
-
-**2026-12-02'de bitenler:**
-- [x] Ağ: farklı ağda `apk update` 2 sn'de bitti; stack `--profile webhooks down` ile temiz kapandı (`liman-webhooks` ağını smee tutuyordu) ve `--build` ile kalktı.
-- [x] 202 alan webhook'lar: `reason: no_matching_app`. DB'deki 3 uygulamanın üçü de `deleting` durumundaydı (iskelet deployer zamanında `cleanup-app` işleri düşmüştü), push filtresi yalnızca aktif uygulamaya eşleşiyor. Bug değil. Düşmüş işler yeniden denenince yeni worker 3 uygulamayı da sildi: `cleanup-app` gerçek stack'te çalışıyor.
-- [x] 7292c0c doğrulaması **bir hata buldu:** worker Traefik API'sinden 403 alıyordu. Worker iki ağda olduğu için `traefik` adı `liman-apps` adresine (172.24.x) çözülüyor ve istek allow list'e takılıyordu. Düzeltme: Traefik'e yalnızca `liman-internal`'da geçerli bir takma ad (`traefik-internal`) verildi, `TRAEFIK_API_URL` bu ada gidiyor. Sonrasında:
-  - worker → 200
-  - `liman-apps`'teki bir konteyner → `traefik:8080` 403, `traefik-internal` çözülmüyor
-  - `10.89.0.0/24` compose'da sabit
-  - `traefik-dynamic` volume'u worker'da `node` sahipli ve yazılabilir, Traefik'te salt okunur
-- [x] Host'tan `127.0.0.1:8080` de 403 dönüyordu (host istekleri 10.89'dan gelmiyor). Enes'in onayıyla port yayını kaldırıldı.
-- [x] Clickjacking: panel ve API'de `X-Frame-Options: DENY` ve `frame-ancestors 'none'` zaten var (Traefik middleware'i, `curl` ile doğrulandı). Ek iş gerekmedi.
-- [x] Panel: deploy geçmişi, "Roll back to this version" (onaylı; her build için bir kez, canlı build için hiç gösterilmiyor), env değişince "Redeploy" uyarısı. Env kaydedilince uygulama sorgusu yenileniyor, uyarı hemen çıkıyor. 9 test var; kodu bilerek bozunca yakaladıkları denendi.
-- [x] ADR-0008, ADR-0009, ROADMAP Bölüm 5/7/15 ve `.env.example`.
-- [x] `liman-sample-app` yerelde hazır: scratchpad'de `liman-sample-app/`, tek commit. Node HTTP sunucusu, `/`, `/healthz`, `/work?ms=`, düzgün SIGTERM; yerel imajla denendi. GitHub'a push edilmedi, çünkü CLAUDE.md origin dışına push'u yasaklıyor; repoyu Enes açacak.
-
-- [x] `liman-sample-app` GitHub'da açıldı (Enes, `gh repo create`), App kuruldu, panelde uygulama oluşturuldu (subdomain `liman-sample-app`, port 3000, `/healthz`).
-- [x] **Uçtan uca deneme (gerçek stack, smee üzerinden gerçek push'larla):**
-  - Push → yayında: `r2`, `r3`, `r4`; her biri push'tan ~10 sn sonra `liman-sample-app.localhost`'ta. Her seferinde eski sürüm `superseded` oldu ve konteyneri silindi; ortada hep tek konteyner kaldı.
-  - `/healthz` 500 dönen commit (`r5`): build `failed (deploying)`, hata "Health check failed: … (last: HTTP 500)". Deploy boyunca 2 sn'de bir atılan 50 isteğin 50'si de 200 döndü ve hepsine eski sürüm cevap verdi. Bozuk konteyner silindi.
-  - Panelden rollback (`r3`): build yok, 6 sn. Düğmeler doğru satırlarda çıktı (canlı build'de ve failed satırda düğme yok).
-  - Env ekle → sarı uyarı → panelden Redeploy: 8 sn; uygulama yeni değeri döndü. Değer worker ve API loglarında geçmiyor.
-  - Denemede öğrenilen: Türkçe klavyede Shift+i `İ` üretiyor ve `APP_VERSİON` (doğru olarak) reddediliyor; hata mesajı sorunlu karakteri göstermiyor (park alanı önerisi).
-
-**Kalanlar:**
-- [ ] Bu bölümün NOTES notları, inceleme (`liman-reviewer`) ve güvenlik denetimi (`security-auditor`), PR.
-
-**Not:** Traefik logunda `aliasHeadersStrategy is not configured` uyarısı var (`X_Auth_User` gibi benzer adlı başlıklar arka uca olduğu gibi gidiyor). Liman'ın arka uçları Node ve bu başlıklara dayanmıyor; güvenlik denetiminde bakılacak, gerekirse park alanına önerilecek.
+  DB kaydı alınamazsa eski rota geri yazılıyor, Traefik'in onu yüklemesi bekleniyor ve ancak sonra yeni konteyner siliniyor.
+- **Kilit ve eskime:** Uygulama başına advisory lock var. `startDeploy` uygulamanın `active` olmasını şart koşuyor. Eskime kontrolü (senaryo 4) rollback ve redeploy'u da kapsıyor.
+- **API:** `GET/POST /api/apps/:id/deployments` (rollback/redeploy).
+  - Build yapılmıyor, imaj digest'iyle yeniden çalışıyor.
+  - Uygulama başına aynı anda tek istek; ikincisi 409 alıyor.
+  - Takılan istekler için: 30 sn'de iş yeniden ekleniyor, 5 dk'da (kilit boşsa) deployment `failed` oluyor.
+- **Env (ADR-0009):** Env yalnızca çalışma zamanında veriliyor; rollback env'i geri almıyor.
+  - `apps.env_changed_at` alanı eklendi (migration 0001).
+  - Env toplamı en fazla 1 MB.
+  - Saklanan bir değer başka anahtarla şifrelenmişse PUT 409 dönüyor.
+- **`cleanup-app`:** Önce konteynerler ve rota, en son uygulama satırı siliniyor. Açılışta reconcile, DB'deki aktif deployment'lar ile çalışanları eşitliyor.
+- **Traefik:**
+  - `api.insecure` kaldırıldı. API yalnızca `liman-internal`'ın üst yarısından (`10.89.0.128/25`) erişilebilir; worker oraya `traefik-internal` takma adıyla gidiyor.
+  - `:8080` host'ta yayınlanmıyor.
+  - Rota dosyaları `traefik-dynamic` volume'unda.
+  - Benzer adlı başlıklar atılıyor (`aliasHeadersStrategy: delete`).
+- **Panel:**
+  - Deploy geçmişi.
+  - "Roll back to this version" düğmesi: onaylı, her build için bir kez, canlı build'de çıkmıyor.
+  - Env değişince "Redeploy" uyarısı; env kaydedilince uyarı hemen çıkıyor.
+  - Clickjacking başlıkları (`X-Frame-Options: DENY`, `frame-ancestors 'none'`) zaten vardı, doğrulandı.
+- **Gerçek stack'te denendi (2026-12-02):** Smee üzerinden gerçek push'larla, `liman-sample-app` ile.
+  - Push → yayında: ~10 sn.
+  - `/healthz` 500 dönen commit → build `failed (deploying)`. Deploy boyunca 50 isteğin 50'si de eski sürümden 200 aldı.
+  - Panelden rollback: 6 sn.
+  - Env değişikliği → panelden Redeploy: 8 sn.
+  - `cleanup-app`: takılı kalmış 3 uygulama silindi.
+  - Env değeri loglarda geçmiyor. Uygulama konteynerinde root bile `NET_RAW`'ı alamıyor.
+- **Gerçek stack'in, incelemenin ve denetimin yakaladıkları:**
+  - **Kritik (güvenlik denetimi, canlı yeniden üretildi):** İmajdaki `traefik.*` label'larını Traefik'in Docker provider'ı rota olarak alıyordu. Bir imaj `:80`'de panelin host'unu ele geçirebilir ya da Traefik API'sini açabilirdi. Düzeltme iki katmanlı: worker `traefik.enable=false` koyuyor, provider'ın kısıtı ise `liman.app-id` taşıyan konteynerleri dışarıda bırakıyor. Katmanlar ayrı ayrı da denendi.
+  - Worker iki ağda olduğu için `traefik` adı `liman-apps` adresine çözülüyordu. Traefik API'si 403 döndüğü için her deploy düşecekti; çözüm `traefik-internal` takma adı.
+  - `NET_RAW` açıktı ve `liman-apps`'te ARP sahteciliği mümkündü; yetkiler düşürüldü. Allow list ağ geçidini de kapsıyordu.
+  - Geri almada 502 penceresi vardı. Belirsiz bir commit'te yanlış geri alma yapılabiliyordu. Kilit bağlantısı koptuğunda deploy kilitsiz devam ediyordu.
+  - `finishRequestedDeployment` koşullu UPDATE kalıbına çevrildi.
+  - Env PUT, anahtar değişmişse 500 dönüyordu.
+  - Konteyner baştan `unless-stopped` açılınca erken çıkış yakalanamıyordu.
+  - Bir teşhis dersi: yurt ağında `apk` indeksinin bozuk gelmesi araya giren bir proxy'den değil, yavaş indirmenin yarıda kesilmesinden kaynaklanıyordu.
+- **Testler:**
+  - Gerçek daemon testi `docker.test.ts` (CI/Linux).
+  - Rota yazma, bekleme ve geri yükleme.
+  - Sağlık kontrolü.
+  - Rollback ve redeploy.
+  - Geri alma yolları: reaper yarışı, commit'ten önce ya da sonra kopan bağlantı, kopan kilit.
+  - Build deploy'unu bekleyen rollback (senaryo 3 + 4).
+  - Yetki ve label ayarları.
+  - Panel geçmişi, rollback ve redeploy uyarısı.
+  - Yeni testlerin bir kısmı kodu bilerek bozarak denendi.
+- **Kırılgan noktalar:**
+  - Registry (`host.docker.internal:5000`) ve VPS'te metadata servisi uygulamalara açık (ADR-0006); kapanışı Faz 2'de NetworkPolicy ile.
+  - Uygulama diskine sınır yok.
+  - Env değerleri host diskinde düz metin (`config.v2.json`).
+  - Rota yüklemesi Traefik API'sine bağlı. API erişilemezse deploy düşüyor ve eski sürüm kalıyor.
+  - Hiçbir Liman label'ı taşımayan ama kendini `liman` projesinden gösteren bir konteyner rota alabilir. Bunu yalnızca socket'e erişen biri başlatabilir.
+  - Panel aktif deployment'ı yüklü sayfalarda arıyor. Aktif olandan sonra 20'den fazla başarısız deployment birikirse uyarı görünmeyebilir.
+  - Env değeri aynı olsa bile PUT `env_changed_at`'i ilerletiyor; sonucu fazladan bir uyarı.
+  - Türkçe klavyede Shift+i `İ` üretiyor ve anahtar (doğru olarak) reddediliyor, ama hata mesajı sorunlu karakteri göstermiyor.
+  - Linux host'ta `group_add` socket'in grubuna göre ayarlanmalı.
+- **Park alanı önerileri (Enes'in onayını bekliyor):**
+  - `liman-apps`'ten 169.254.169.254'ü `DOCKER-USER` kuralıyla kesmek (VPS öncesi).
+  - Env hata mesajında geçersiz karakteri göstermek.
+  - `.env` yapıştırıp toplu içe aktarma.
 
 ## Faz 0 — İskelet · `v0.1.0`
 
