@@ -5,6 +5,8 @@ import {
   buildPageSchema,
   buildSchema,
   currentUserSchema,
+  deploymentPageSchema,
+  deploymentSchema,
   envListSchema,
   installationListSchema,
   repoPageSchema,
@@ -14,7 +16,10 @@ import {
   type Build,
   type BuildPage,
   type CreateAppBody,
+  type CreateDeploymentBody,
   type CurrentUser,
+  type Deployment,
+  type DeploymentPage,
   type EnvList,
   type EnvPutBody,
   type InstallationList,
@@ -101,6 +106,17 @@ export function replaceEnv(appId: string, body: EnvPutBody): Promise<EnvList> {
 export function fetchBuilds(appId: string, cursor: string | null): Promise<BuildPage> {
   const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
   return getJson(`${appPath(appId)}/builds${query}`, buildPageSchema);
+}
+
+/** The deploy history, newest first; `cursor` comes from the last page. */
+export function fetchDeployments(appId: string, cursor: string | null): Promise<DeploymentPage> {
+  const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
+  return getJson(`${appPath(appId)}/deployments${query}`, deploymentPageSchema);
+}
+
+/** Records a rollback or redeploy; the worker deploys it in the background (202). */
+export function createDeployment(appId: string, body: CreateDeploymentBody): Promise<Deployment> {
+  return sendJson("POST", `${appPath(appId)}/deployments`, body, deploymentSchema);
 }
 
 const buildPath = (id: string) => `/api/builds/${encodeURIComponent(id)}`;

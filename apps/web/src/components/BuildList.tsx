@@ -34,18 +34,25 @@ export const commitTitle = (build: Pick<Build, "commitMessage" | "commitSha">) =
 
 export const buildsQueryKey = (appId: string) => ["builds", appId] as const;
 
-/** The app's builds, newest first. Refreshes every few seconds while one is running. */
-export function BuildList({ appId }: { appId: string }) {
-  const builds = useInfiniteQuery({
+/**
+ * The app's builds, newest first. Refreshes every few seconds while one is running. The
+ * deploy history reads the same query to know when a build has finished deploying.
+ */
+export function useBuilds(appId: string) {
+  return useInfiniteQuery({
     queryKey: buildsQueryKey(appId),
     queryFn: ({ pageParam }) => fetchBuilds(appId, pageParam),
     initialPageParam: null as string | null,
     getNextPageParam: (lastPage) => lastPage.nextCursor,
-    refetchInterval: (query) =>
-      query.state.data?.pages.some((page) => page.items.some((b) => isActiveBuild(b.status)))
-        ? 3_000
-        : false,
+    refetchInterval: (query) => (hasActiveBuild(query.state.data?.pages) ? 3_000 : false),
   });
+}
+
+export const hasActiveBuild = (pages: readonly { items: readonly Build[] }[] | undefined) =>
+  pages?.some((page) => page.items.some((b) => isActiveBuild(b.status))) ?? false;
+
+export function BuildList({ appId }: { appId: string }) {
+  const builds = useBuilds(appId);
 
   if (builds.isPending) {
     return <Loading label="Loading builds…" />;
