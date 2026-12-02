@@ -73,10 +73,10 @@ services:
   traefik:
     image: traefik:v3.7.20
     restart: unless-stopped
+    # Only :80 is published. The dashboard and API (:8080) answer liman-internal only, and
+    # requests from the host do not come from that network, so publishing it would serve 403s.
     ports:
       - "80:80"
-      # Dashboard is reachable only from this machine.
-      - "127.0.0.1:8080:8080"
     volumes:
       - ../traefik/traefik.yml:/etc/traefik/traefik.yml:ro
       # App routes, written by the worker (ADR-0008).

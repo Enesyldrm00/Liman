@@ -228,7 +228,7 @@ Liman'a deploy edilecek bir reponun uyması gereken kurallar. README'de de yer a
 |---|---|---|
 | Panel + API | `liman.localhost` (API `/api` altında) | `liman.alanadi.com` |
 | Uygulamalar | `<sub>.localhost` | `<sub>.alanadi.com` |
-| Traefik paneli | yalnızca `127.0.0.1:8080` | dışarı açık değil |
+| Traefik paneli | dışarı açık değil; API yalnızca `liman-internal`'dan (1.5) | dışarı açık değil |
 | Registry | `localhost:5000` | dışarı açık değil |
 
 Panel ile API **aynı origin**'dedir. Bu sayede CORS gerekmez ve EventSource çerezleri sorunsuz taşır.
