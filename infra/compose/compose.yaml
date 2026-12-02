@@ -90,7 +90,7 @@ services:
       traefik.http.routers.traefik-api.rule: PathPrefix(`/api`) || PathPrefix(`/dashboard`)
       traefik.http.routers.traefik-api.service: api@internal
       traefik.http.routers.traefik-api.middlewares: internal-only
-      traefik.http.middlewares.internal-only.ipallowlist.sourcerange: 10.89.0.0/24
+      traefik.http.middlewares.internal-only.ipallowlist.sourcerange: 10.89.0.128/25
     networks:
       liman-internal:
         # Resolves on liman-internal only. "traefik" also resolves on liman-apps, so a
@@ -265,13 +265,16 @@ secrets:
 
 networks:
   # Liman's own services. User apps never join this network. A fixed subnet, because
-  # Traefik's API allows this network only (internal-only above). If it clashes with a
-  # network of yours, change it in both places; an existing network needs `pnpm stack:down`.
+  # Traefik's API allows this network only (internal-only above). Containers get addresses
+  # from the upper half, which is what the allow list names: the gateway (10.89.0.1), the
+  # address the host's own connections come from on Linux, stays outside it. If it clashes
+  # with a network of yours, change both places; an existing network needs `pnpm stack:down`.
   liman-internal:
     name: liman-internal
     ipam:
       config:
         - subnet: 10.89.0.0/24
+          ip_range: 10.89.0.128/25
   # User apps (Phase 1), Traefik and the worker.
   liman-apps:
     name: liman-apps

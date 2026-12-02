@@ -3,22 +3,33 @@
 entryPoints:
   web:
     address: ":80"
+    http:
+      # A header whose name aliases another (X_Forwarded_For for X-Forwarded-For) is dropped:
+      # CGI/WSGI/PHP backends read it as the real one, so a client could spoof headers that
+      # Traefik sets. User apps can be such backends (1.5 security audit).
+      aliasHeadersStrategy: delete
   # Dashboard and API (ROADMAP 1.5, park item from the 0.11 audit). Traefik is also on
   # liman-apps, so user apps could reach this port: the router on it (labels in
   # infra/compose/compose.yaml) only lets liman-internal in. The worker asks the API whether
-  # a new route is loaded. Compose publishes the port on 127.0.0.1 only.
+  # a new route is loaded. The port is not published on the host.
   traefik:
     address: ":8080"
+    http:
+      aliasHeadersStrategy: delete
 
 # Not `insecure`: that would serve the API on :8080 to everyone who can reach the port.
 api:
   dashboard: true
 
 providers:
-  # Liman's own services are discovered from container labels.
+  # Liman's own services are discovered from container labels. Only those: an app image
+  # can carry `traefik.*` LABELs, and any running container with them would get a route on
+  # :80 (1.5 security audit). App containers carry `liman.app-id`, set by the worker, which
+  # an image cannot remove; the worker also sets `traefik.enable=false` on them.
   docker:
     exposedByDefault: false
     network: liman-internal
+    constraints: "Label(`com.docker.compose.project`, `liman`) && !LabelRegex(`liman.app-id`, `.+`)"
   # User apps get one file each in this directory (Phase 1, ADR-0008). The worker writes
   # them into a volume shared with this container.
   file:

@@ -93,11 +93,31 @@ describe("container settings (ROADMAP 1.5)", () => {
     expect(APP_PIDS_LIMIT).toBe(256);
   });
 
+  it("drops every capability but a short list; NET_RAW (ARP spoofing) is not on it", () => {
+    const host = containerConfig(spec).HostConfig;
+    expect(host.CapDrop).toEqual(["ALL"]);
+    expect(host.CapAdd).toEqual([
+      "CHOWN",
+      "DAC_OVERRIDE",
+      "FOWNER",
+      "SETGID",
+      "SETUID",
+      "NET_BIND_SERVICE",
+    ]);
+    expect(host.CapAdd).not.toContain("NET_RAW");
+  });
+
+  it("turns Traefik off for the container, whatever labels its image has", () => {
+    // Given at create, so it wins over a `traefik.enable=true` LABEL in the image.
+    expect(containerConfig(spec).Labels["traefik.enable"]).toBe("false");
+  });
+
   it("passes the env as is (multi-line values too) and sets PORT itself", () => {
     const config = containerConfig(spec);
     expect(config.Env).toEqual(["DATABASE_URL=postgres://x", "PEM=line 1\nline 2", "PORT=8080"]);
     expect(config.Image).toBe(IMAGE);
     expect(config.Labels).toEqual({
+      "traefik.enable": "false",
       "liman.app-id": APP,
       "liman.build-id": spec.buildId,
       "liman.deployment-id": DEPLOYMENT,

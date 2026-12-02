@@ -12,6 +12,20 @@ export const APP_PIDS_LIMIT = 256;
 /** ROADMAP 1.5: the old container gets SIGTERM and this long before it is killed. */
 export const STOP_GRACE_SECONDS = 25;
 /** Container log rotation: an app printing in a loop must not fill the host's disk. */
+/**
+ * Linux capabilities an app keeps; Docker's other defaults are dropped (1.5 security audit).
+ * NET_RAW is the one that mattered: with it an app can spoof ARP on liman-apps and read
+ * other apps' traffic. The rest covers images that start as root and then drop to their
+ * own user or fix file ownership. Close to Kubernetes' "restricted" profile (Phase 2).
+ */
+export const APP_CAPABILITIES = [
+  "CHOWN",
+  "DAC_OVERRIDE",
+  "FOWNER",
+  "SETGID",
+  "SETUID",
+  "NET_BIND_SERVICE",
+] as const;
 const LOG_MAX_SIZE = "10m";
 const LOG_MAX_FILES = "3";
 
@@ -50,6 +64,11 @@ export function containerConfig(spec: AppContainerSpec) {
     Image: spec.imageRef,
     Env: Object.entries(env).map(([key, value]) => `${key}=${value}`),
     Labels: {
+      // Docker merges the image's LABELs into the container's; one with
+      // `traefik.enable=true` would put its own route on :80, e.g. for the panel's host
+      // (1.5 security audit). A label given at create wins over the image's. Traefik's
+      // docker provider also ignores app containers (infra/traefik/traefik.yml).
+      "traefik.enable": "false",
       [LABEL_APP_ID]: spec.appId,
       [LABEL_BUILD_ID]: spec.buildId,
       [LABEL_DEPLOYMENT_ID]: spec.deploymentId,
@@ -68,6 +87,8 @@ export function containerConfig(spec: AppContainerSpec) {
       Privileged: false,
       // setuid binaries cannot raise privileges inside the container.
       SecurityOpt: ["no-new-privileges"],
+      CapDrop: ["ALL"],
+      CapAdd: [...APP_CAPABILITIES],
       LogConfig: {
         Type: "json-file",
         Config: { "max-size": LOG_MAX_SIZE, "max-file": LOG_MAX_FILES },
