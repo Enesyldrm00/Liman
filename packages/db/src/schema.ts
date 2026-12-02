@@ -128,6 +128,8 @@ export const apps = pgTable(
     port: integer("port").notNull(),
     healthPath: text("health_path").notNull().default("/"),
     status: text("status").$type<AppStatus>().notNull().default("active"),
+    /** Last env change (PUT that set or removed a value); drives the "redeploy" prompt. */
+    envChangedAt: timestamptz("env_changed_at"),
     createdAt: createdAt(),
     updatedAt: timestamptz("updated_at")
       .notNull()

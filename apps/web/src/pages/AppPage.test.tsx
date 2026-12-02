@@ -18,6 +18,7 @@ const app = {
   status: "active",
   createdAt: "2026-11-27T10:00:00.000Z",
   updatedAt: "2026-11-27T10:00:00.000Z",
+  envChangedAt: null,
 };
 const appPath = `/api/apps/${app.id}`;
 const envList = {
@@ -54,6 +55,7 @@ function signedIn(routes: Routes) {
     [`GET ${appPath}`]: { body: app },
     [`GET ${appPath}/env`]: { body: envList },
     [`GET ${appPath}/builds`]: { body: builds },
+    [`GET ${appPath}/deployments`]: { body: { items: [], nextCursor: null } },
     ...routes,
   });
 }
@@ -225,5 +227,183 @@ describe("deleting an app", () => {
     await userEvent.click(within(danger).getByRole("button", { name: "Keep it" }));
     expect(within(danger).getByRole("button", { name: "Delete app" })).toBeInTheDocument();
     expect(mock.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
+  });
+});
+
+describe("deployments", () => {
+  const sha = (digit: string) => digit.repeat(40);
+  const deployment = (
+    n: number,
+    status: "pending" | "active" | "superseded" | "failed",
+    buildN: number,
+    extra: { kind?: "build" | "rollback" | "redeploy"; errorMessage?: string } = {},
+  ) => ({
+    id: `00000000-0000-4000-8000-00000000000${String(n)}`,
+    appId: app.id,
+    buildId: `00000000-0000-4000-9000-00000000000${String(buildN)}`,
+    kind: extra.kind ?? "build",
+    status,
+    imageRef: `registry/liman/app-${app.id}@sha256:${"a".repeat(64)}`,
+    errorMessage: extra.errorMessage ?? null,
+    createdAt: `2026-12-01T1${String(n)}:00:00.000Z`,
+    finishedAt: null,
+    commitSha: sha(String(buildN)),
+    commitMessage: `Release ${String(buildN)}`,
+  });
+  // Newest first: build 3 failed its health check, build 2 is live, build 1 was live twice.
+  const history = {
+    items: [
+      deployment(5, "failed", 3, { errorMessage: "Health check failed" }),
+      deployment(4, "active", 2),
+      deployment(3, "superseded", 1, { kind: "rollback" }),
+      deployment(2, "superseded", 2),
+      deployment(1, "superseded", 1),
+    ],
+    nextCursor: null,
+  };
+  const withHistory = (routes: Routes, items = history) =>
+    signedIn({ [`GET ${appPath}/deployments`]: { body: items }, ...routes });
+  const region = () => screen.findByRole("region", { name: "Deployments" });
+
+  it("offers a rollback once per earlier live build, never for the live one", async () => {
+    withHistory({});
+    renderApp(`/apps/${app.id}`);
+    const list = await region();
+    expect(await within(list).findByText("Health check failed")).toBeInTheDocument();
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows).toHaveLength(5);
+    const offers = (i: number) =>
+      within(rows[i] as HTMLElement).queryByRole("button", { name: "Roll back to this version" });
+    // failed, active, newest row of build 1, older row of build 2 (live), older row of build 1
+    expect([0, 1, 2, 3, 4].map((i) => offers(i) !== null)).toEqual([
+      false,
+      false,
+      true,
+      false,
+      false,
+    ]);
+  });
+
+  it("asks for confirmation, then sends the rollback and refreshes", async () => {
+    let posted = false;
+    const pending = deployment(6, "pending", 1, { kind: "rollback" });
+    const mock = withHistory({
+      [`POST ${appPath}/deployments`]: () => {
+        posted = true;
+        return { status: 202, body: pending };
+      },
+      [`GET ${appPath}/deployments`]: () => ({
+        body: posted ? { ...history, items: [pending, ...history.items] } : history,
+      }),
+    });
+    renderApp(`/apps/${app.id}`);
+    const list = await region();
+    await userEvent.click(
+      await within(list).findByRole("button", { name: "Roll back to this version" }),
+    );
+    expect(posted).toBe(false);
+    expect(within(list).getByText(/Roll back to/)).toHaveTextContent("1111111");
+    await userEvent.click(within(list).getByRole("button", { name: "Yes, roll back" }));
+
+    expect(bodyOf(mock, "POST")).toEqual({
+      kind: "rollback",
+      buildId: "00000000-0000-4000-9000-000000000001",
+    });
+    // The pending rollback shows up; no second deploy can start while it runs.
+    expect(await within(list).findByText("pending")).toBeInTheDocument();
+    expect(within(list).getByRole("button", { name: "Roll back to this version" })).toBeDisabled();
+  });
+
+  it("can be called off", async () => {
+    const mock = withHistory({});
+    renderApp(`/apps/${app.id}`);
+    const list = await region();
+    await userEvent.click(
+      await within(list).findByRole("button", { name: "Roll back to this version" }),
+    );
+    await userEvent.click(within(list).getByRole("button", { name: "Cancel" }));
+    expect(within(list).queryByRole("button", { name: "Yes, roll back" })).not.toBeInTheDocument();
+    expect(mock.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+  });
+
+  it("shows the API's reason when the rollback is refused", async () => {
+    withHistory({
+      [`POST ${appPath}/deployments`]: apiError(
+        409,
+        "conflict",
+        "A rollback or redeploy of this app is already in progress",
+      ),
+    });
+    renderApp(`/apps/${app.id}`);
+    const list = await region();
+    await userEvent.click(
+      await within(list).findByRole("button", { name: "Roll back to this version" }),
+    );
+    await userEvent.click(within(list).getByRole("button", { name: "Yes, roll back" }));
+    expect(await within(list).findByRole("alert")).toHaveTextContent("already in progress");
+  });
+
+  it("offers a redeploy when the env changed after the live version was deployed", async () => {
+    // The live deployment (4) was created at 14:00.
+    const mock = withHistory({
+      [`GET ${appPath}`]: { body: { ...app, envChangedAt: "2026-12-01T14:30:00.000Z" } },
+      [`POST ${appPath}/deployments`]: {
+        status: 202,
+        body: deployment(6, "pending", 2, { kind: "redeploy" }),
+      },
+    });
+    renderApp(`/apps/${app.id}`);
+    const list = await region();
+    expect(await within(list).findByText(/changed after the live version/)).toBeInTheDocument();
+    await userEvent.click(within(list).getByRole("button", { name: "Redeploy" }));
+    expect(bodyOf(mock, "POST")).toEqual({ kind: "redeploy" });
+  });
+
+  it("does not offer a redeploy when the live version already has the env", async () => {
+    withHistory({
+      [`GET ${appPath}`]: { body: { ...app, envChangedAt: "2026-12-01T13:30:00.000Z" } },
+    });
+    renderApp(`/apps/${app.id}`);
+    const list = await region();
+    await within(list).findByText("Health check failed");
+    expect(within(list).queryByRole("button", { name: "Redeploy" })).not.toBeInTheDocument();
+  });
+
+  it("shows the redeploy notice right after the env is saved", async () => {
+    let saved = false;
+    withHistory({
+      [`GET ${appPath}`]: () => ({
+        body: { ...app, envChangedAt: saved ? "2026-12-01T15:00:00.000Z" : null },
+      }),
+      [`PUT ${appPath}/env`]: () => {
+        saved = true;
+        return { body: envList };
+      },
+    });
+    renderApp(`/apps/${app.id}`);
+    const list = await region();
+    await within(list).findByText("Health check failed");
+    expect(within(list).queryByText(/changed after the live version/)).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await within(list).findByText(/changed after the live version/)).toBeInTheDocument();
+  });
+
+  it("offers no actions while the app is being deleted", async () => {
+    withHistory({
+      [`GET ${appPath}`]: {
+        body: { ...app, status: "deleting", envChangedAt: "2026-12-01T15:00:00.000Z" },
+      },
+    });
+    renderApp(`/apps/${app.id}`);
+    const list = await region();
+    await within(list).findByText("Health check failed");
+    expect(within(list).queryAllByRole("button")).toHaveLength(0);
+  });
+
+  it("says when nothing is deployed yet", async () => {
+    signedIn({});
+    renderApp(`/apps/${app.id}`);
+    expect(await within(await region()).findByText(/Nothing deployed yet/)).toBeInTheDocument();
   });
 });

@@ -6,6 +6,7 @@ import { ApiRequestError } from "../api/client";
 import { deleteApp, fetchApp } from "../api/endpoints";
 import { APPS_QUERY_KEY, AppStatusBadge } from "../components/AppList";
 import { BuildList } from "../components/BuildList";
+import { DeploymentList } from "../components/DeploymentList";
 import { EnvEditor } from "../components/EnvEditor";
 import { ErrorMessage, Loading } from "../components/Status";
 
@@ -168,6 +169,18 @@ export function AppPage() {
         <Detail label="Port">{data.port}</Detail>
         <Detail label="Health path">{data.healthPath}</Detail>
       </dl>
+
+      <section
+        aria-labelledby="deployments-heading"
+        className="rounded-lg border border-slate-200 bg-white p-4"
+      >
+        <h2 id="deployments-heading" className="text-base font-medium text-slate-900">
+          Deployments
+        </h2>
+        <div className="mt-3">
+          <DeploymentList app={data} />
+        </div>
+      </section>
 
       <section
         aria-labelledby="builds-heading"

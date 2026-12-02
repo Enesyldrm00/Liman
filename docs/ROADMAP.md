@@ -228,7 +228,7 @@ Liman'a deploy edilecek bir reponun uyması gereken kurallar. README'de de yer a
 |---|---|---|
 | Panel + API | `liman.localhost` (API `/api` altında) | `liman.alanadi.com` |
 | Uygulamalar | `<sub>.localhost` | `<sub>.alanadi.com` |
-| Traefik paneli | yalnızca `127.0.0.1:8080` | dışarı açık değil |
+| Traefik paneli | dışarı açık değil; API yalnızca `liman-internal`'dan (1.5) | dışarı açık değil |
 | Registry | `localhost:5000` | dışarı açık değil |
 
 Panel ile API **aynı origin**'dedir. Bu sayede CORS gerekmez ve EventSource çerezleri sorunsuz taşır.
@@ -291,7 +291,7 @@ Bütün `id` alanları UUID'dir. Zaman alanları `timestamptz` tipindedir.
 | `users` | id, github_id (bigint), login, avatar_url, created_at, last_login_at | `github_id` unique |
 | `sessions` | id, user_id → users, token_hash, created_at, expires_at, last_seen_at | `token_hash` unique · user silinince cascade |
 | `github_installations` | id, installation_id (bigint), owner_id → users, account_login, account_type, suspended_at, created_at | `installation_id` unique |
-| `apps` | id, owner_id → users, installation_ref → github_installations, name, subdomain, repo_id (bigint), repo_full_name, branch, port, health_path, status (`active`/`deleting`), created_at, updated_at | `subdomain` unique · index (repo_id, branch) |
+| `apps` | id, owner_id → users, installation_ref → github_installations, name, subdomain, repo_id (bigint), repo_full_name, branch, port, health_path, status (`active`/`deleting`), created_at, updated_at, env_changed_at (1.5; env en son ne zaman değişti, ADR-0009) | `subdomain` unique · index (repo_id, branch) |
 | `env_vars` | id, app_id → apps, key, value_enc, updated_at | (app_id, key) unique · cascade |
 | `builds` | id, app_id → apps, trigger (`push`/`manual`), commit_sha, commit_message, commit_author, delivery_id, status, failed_stage, error_message, image_ref, queued_at, started_at, finished_at, heartbeat_at | index (app_id, queued_at desc) · aktif durumlar için kısmi index · cascade |
 | `build_logs` | build_id → builds, seq, stream (`stdout`/`stderr`/`system`), line, ts | PK (build_id, seq) · cascade |
@@ -317,7 +317,7 @@ Bütün `id` alanları UUID'dir. Zaman alanları `timestamptz` tipindedir.
 
 - Anahtar biçimi: büyük harf, rakam ve alt çizgi; rakamla başlamaz.
 - Rezerve anahtarlar: `PORT` ve `LIMAN_` ile başlayanlar.
-- En fazla 100 değişken; değer başına en fazla 32 KB.
+- En fazla 100 değişken; değer başına en fazla 32 KB; toplam en fazla 1 MB (1.5, ADR-0009: daha büyük bir env ile konteyner başlamaz).
 
 ---
 
@@ -361,6 +361,9 @@ Her geçiş tek bir koşullu güncellemedir: durum, ancak beklenen durumdaysa de
 | `cloning`/`building`/`pushing` → `cancelled` | Worker (iptal bayrağını görünce) | durum o anki adımsa |
 | aktif durum → `failed` | Worker veya reaper | durum o anki adımsa |
 | `deploying` → `succeeded` | Worker | durum `deploying` ise; **aynı transaction'da** yeni deployment `active`, eskisi `superseded` |
+| — → `pending` (rollback/redeploy) | API | uygulama `active` ve bekleyen başka rollback/redeploy yoksa (uygulama satırı kilitli) |
+| `pending` → `active` (rollback/redeploy) | Worker | durum `pending` ise; **aynı transaction'da** eskisi `superseded` (1.5) |
+| `pending` → `failed` (rollback/redeploy) | Worker veya reaper | durum `pending` ise |
 
 ### Yarış senaryoları
 
@@ -394,10 +397,12 @@ Her geçiş tek bir koşullu güncellemedir: durum, ancak beklenen durumdaysa de
 - **Reaper** (worker açılışında ve dakikada bir çalışır):
   - Aktif durumda olup heartbeat'i 60 saniyeden eski build'leri `failed` yapar ("worker lost").
   - 30 saniyeden eski `queued` build'leri kuyruğa yeniden ekler (reconciler).
+  - 30 saniyeden eski `pending` rollback/redeploy'ların `deploy` işini yeniden ekler. 5 dakikadan eskiyse, uygulamanın deploy kilidi boşsa ve işi yolda değilse deployment'ı `failed` yapar ("worker lost"). Kilit tutuluyorsa bir worker onu hâlâ deploy ediyordur (1.5).
+- **Kesilen `deploy` işi:** Worker çökerse BullMQ "stalled" olan işi bir kez yeniden verebilir; bu "deneme sayısı 1" kuralının tek istisnası. Zararsızdır: aynı adlı konteyner silinip yeniden açılır, kilit ve eskime kontrolü tekrar yapılır ve deployment artık `pending` değilse iş hiçbir şey yapmaz (1.5).
 - **İptal:** Redis'te `liman:build:<id>:cancel` anahtarı (TTL 1 saat). Worker bu anahtarı adım aralarında ve uzun alt süreçler sırasında saniyede bir kontrol eder. Bayrak görülünce alt süreç ağacı sonlandırılır.
 - **Zaman aşımı:** Clone + build + push için toplam `BUILD_TIMEOUT_SECONDS` (varsayılan 600). Aşılırsa build `failed` olur ve hata mesajı "timeout" yazılır.
 - **Düzgün kapanış:** `SIGTERM` gelince yeni iş alınmaz. Mevcut işler 30 saniyeye kadar beklenir; bitmezse `failed` yapılır ("worker shutdown").
-- **Açılışta reconcile:** DB'deki aktif deployment'lar ile gerçekte çalışan konteynerler karşılaştırılır; eksik olan yeniden başlatılır. Faz 1'de elle yazılan bu döngü, Faz 2'de Kubernetes controller'larının yaptığı işin ta kendisidir. NOTES.md'de bu benzerlik anlatılır.
+- **Açılışta reconcile:** DB'deki aktif deployment'lar ile gerçekte çalışan konteynerler karşılaştırılır; eksik olan yeniden başlatılır, hiçbir aktif deployment'a ait olmayan konteyner ve rota kaldırılır. Faz 1'de elle yazılan bu döngü, Faz 2'de Kubernetes controller'larının yaptığı işin ta kendisidir. NOTES.md'de bu benzerlik anlatılır.
 
 ---
 
@@ -920,6 +925,7 @@ Ayrı repo, basit bir Node HTTP sunucusu:
 | `DEPLOY_HEALTH_TIMEOUT_SECONDS` | 60 | |
 | `BUILDER` / `DEPLOYER` | docker / docker | Faz 2'de `buildah-job` / `kubernetes` |
 | `TRAEFIK_DYNAMIC_DIR` | /traefik/dynamic | Faz 1 |
+| `TRAEFIK_API_URL` | http://traefik-internal:8080 | Faz 1; worker yeni rotanın yüklendiğini buradan kontrol eder, yalnızca `liman-internal`'dan erişilebilir (ADR-0008) |
 | `APP_DEFAULT_MEMORY_MB` / `APP_DEFAULT_CPUS` | 256 / 0.5 | Faz 1 |
 
 ---

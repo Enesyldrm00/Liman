@@ -27,6 +27,27 @@ export function intSchema(min: number, max: number) {
     .pipe(z.number().min(min, range).max(max, range));
 }
 
+/** A decimal number in `[min, max]` such as `0.5`; digits and one dot only. */
+export function decimalSchema(min: number, max: number) {
+  const range = `Must be between ${String(min)} and ${String(max)}`;
+  return z
+    .string()
+    .regex(/^[0-9]{1,6}(\.[0-9]{1,3})?$/, "Must be a number such as 0.5")
+    .transform(Number)
+    .pipe(z.number().min(min, range).max(max, range));
+}
+
+/**
+ * A bare DNS name such as `localhost` or `apps.example.com`; apps live at `<sub>.<this>`
+ * (`LIMAN_BASE_DOMAIN`). The API builds app URLs with it, the worker Traefik routes.
+ */
+export const baseDomainSchema = z
+  .string()
+  .regex(
+    /^(?=.{1,200}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/,
+    "Must be a lower-case domain name",
+  );
+
 function parseUrl(value: string): URL | undefined {
   try {
     return new URL(value);

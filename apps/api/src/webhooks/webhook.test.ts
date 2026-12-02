@@ -543,6 +543,7 @@ describe("push", () => {
     await addApp(user.id, installation.id);
     const broken: PipelineQueue = {
       addBuilds: () => Promise.reject(new Error("redis is down")),
+      addDeployment: notUsed,
       ensureCleanupApp: notUsed,
       close: () => Promise.resolve(),
     };

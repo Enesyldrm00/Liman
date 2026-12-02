@@ -1,14 +1,28 @@
-import { errorFields, type Database } from "@liman/db";
+import { errorFields, type Database, type DbClient } from "@liman/db";
 import type { JobName, PipelineJob } from "@liman/shared";
 import type { Queue } from "bullmq";
 import type { Logger } from "pino";
 import type { Builder } from "../builders/builder.js";
-import { reapLostBuilds, staleQueuedBuilds } from "../pipeline/transitions.js";
+import { isAppLockFree } from "../pipeline/deploy-lock.js";
+import {
+  WORKER_LOST_MESSAGE,
+  failRequestedDeployment,
+  reapLostBuilds,
+  stalePendingRequests,
+  staleQueuedBuilds,
+} from "../pipeline/transitions.js";
 
 /** ROADMAP section 9: a running build without a heartbeat for this long has lost its worker. */
 export const REAP_AFTER_SECONDS = 60;
 /** ROADMAP section 9: a build still `queued` after this long may have no job in Redis. */
 export const RECONCILE_AFTER_SECONDS = 30;
+/**
+ * A rollback or redeploy still `pending` this long, whose job is neither waiting nor
+ * running and whose app nobody is deploying, has lost its worker (1.5 kickoff decision).
+ * It has no heartbeat, so the age stands in: a deploy takes at most a lock wait, the
+ * health timeout and a stop of 25 seconds.
+ */
+export const GIVE_UP_PENDING_AFTER_SECONDS = 300;
 
 export const MAINTENANCE_INTERVAL_MS = 60_000;
 export const PRUNE_INTERVAL_MS = 60 * 60_000;
@@ -32,7 +46,7 @@ export async function reconcileQueuedBuilds(
     // One build at a time: an error here (e.g. another worker retried the same job a moment
     // earlier) must not leave the rest of the round without jobs.
     try {
-      if (await requeue(queue, buildId)) requeued += 1;
+      if (await requeue(queue, "build", buildId)) requeued += 1;
     } catch (error) {
       logger?.warn({ buildId, ...errorFields(error) }, "could not re-add job");
     }
@@ -40,34 +54,80 @@ export async function reconcileQueuedBuilds(
   return requeued;
 }
 
-/** Makes sure `buildId` has a job that will run. True when a job was (re-)added. */
-async function requeue(queue: PipelineQueue, buildId: string): Promise<boolean> {
-  const job = await queue.getJob(buildId);
+/** States in which a job is on its way and must be left alone. */
+const ON_ITS_WAY = new Set(["waiting", "delayed", "active", "prioritized", "waiting-children"]);
+
+/** Makes sure job `jobId` exists and will run. True when a job was (re-)added. */
+async function requeue(
+  queue: PipelineQueue,
+  name: "build" | "deploy",
+  jobId: string,
+): Promise<boolean> {
+  const job = await queue.getJob(jobId);
   if (job) {
     const state = await job.getState();
     if (state === "failed") {
       await job.retry();
       return true;
     }
-    if (
-      state === "waiting" ||
-      state === "delayed" ||
-      state === "active" ||
-      state === "prioritized" ||
-      state === "waiting-children"
-    ) {
+    if (ON_ITS_WAY.has(state)) {
       return false; // the job is on its way
     }
-    // completed, or unknown (half-removed): replace it, or the build waits forever.
+    // completed, or unknown (half-removed): replace it, or the row waits forever.
     await job.remove();
   }
-  await queue.add("build", { buildId }, { jobId: buildId });
+  if (name === "build") await queue.add("build", { buildId: jobId }, { jobId });
+  else await queue.add("deploy", { deploymentId: jobId }, { jobId });
   return true;
 }
 
-/** One maintenance round: the reaper, then the reconciler. Errors are logged, not thrown. */
+/**
+ * Rollbacks and redeploys left `pending` (1.5): under {@link GIVE_UP_PENDING_AFTER_SECONDS}
+ * their job is re-added, like a queued build's (the API stopped before adding it, or Redis
+ * lost it). Past it, one whose job is not on its way and whose app lock is free fails with
+ * "worker lost": no worker is deploying it.
+ */
+export async function reconcilePendingDeployments(deps: {
+  db: Database;
+  pool: DbClient["pool"];
+  queue: PipelineQueue;
+  logger?: Logger;
+}): Promise<{ requeued: number; failed: number }> {
+  let requeued = 0;
+  let failed = 0;
+  for (const row of await stalePendingRequests(deps.db, RECONCILE_AFTER_SECONDS)) {
+    try {
+      if (row.ageSeconds < GIVE_UP_PENDING_AFTER_SECONDS) {
+        if (await requeue(deps.queue, "deploy", row.id)) requeued += 1;
+        continue;
+      }
+      const job = await deps.queue.getJob(row.id);
+      const state = job ? await job.getState() : "missing";
+      if (ON_ITS_WAY.has(state) || !(await isAppLockFree(deps.pool, row.appId))) continue;
+      if (await failRequestedDeployment(deps.db, row.id, WORKER_LOST_MESSAGE)) {
+        failed += 1;
+        deps.logger?.warn(
+          { deploymentId: row.id, appId: row.appId },
+          "deployment reaped: worker lost",
+        );
+      }
+    } catch (error) {
+      deps.logger?.warn(
+        { deploymentId: row.id, ...errorFields(error) },
+        "could not reconcile deployment",
+      );
+    }
+  }
+  return { requeued, failed };
+}
+
+/**
+ * One maintenance round: the reaper, the reconciler, then pending rollbacks and redeploys.
+ * Errors are logged, not thrown.
+ */
 export async function runMaintenance(deps: {
   db: Database;
+  pool: DbClient["pool"];
   queue: PipelineQueue;
   logger: Logger;
 }): Promise<void> {
@@ -87,6 +147,14 @@ export async function runMaintenance(deps: {
   } catch (error) {
     deps.logger.error(errorFields(error), "reconciler failed");
   }
+  try {
+    const { requeued } = await reconcilePendingDeployments(deps);
+    if (requeued > 0) {
+      deps.logger.warn({ requeued }, "re-added jobs for rollbacks and redeploys left pending");
+    }
+  } catch (error) {
+    deps.logger.error(errorFields(error), "deployment reconciler failed");
+  }
 }
 
 /**
@@ -99,6 +167,7 @@ export async function runMaintenance(deps: {
  */
 export function startMaintenance(deps: {
   db: Database;
+  pool: DbClient["pool"];
   queue: PipelineQueue;
   builder: Builder;
   logger: Logger;

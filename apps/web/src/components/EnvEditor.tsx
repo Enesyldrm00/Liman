@@ -57,6 +57,8 @@ function Editor({
     gcTime: 0,
     onSuccess: (list) => {
       client.setQueryData(["env", appId], list);
+      // The app's `envChangedAt` moved: the deploy history then offers a redeploy.
+      void client.invalidateQueries({ queryKey: ["app", appId] });
       // Values are write-only: after saving, the inputs are cleared again, and so is the
       // mutation state that still holds them.
       setRows(toRows(list));

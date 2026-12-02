@@ -1,6 +1,14 @@
 import { encryptionKeySchema } from "@liman/db";
 import { privateKeyFileSchema } from "@liman/github";
-import { intSchema, logLevelSchema, nodeEnvSchema, parseEnv, urlSchema } from "@liman/shared";
+import {
+  baseDomainSchema,
+  decimalSchema,
+  intSchema,
+  logLevelSchema,
+  nodeEnvSchema,
+  parseEnv,
+  urlSchema,
+} from "@liman/shared";
 import type { KeyObject } from "node:crypto";
 import { z } from "zod";
 
@@ -15,8 +23,10 @@ const registryHostSchema = z
     "Must be a registry host such as localhost:5000",
   );
 
-// Variables the worker needs (ROADMAP section 15). Settings join this schema in the
-// subsection that starts using them (deploy settings in 1.5).
+/** An absolute directory path (Linux or, for local test runs, Windows). */
+const directorySchema = z.string().regex(/^(\/|[A-Za-z]:[\\/])/, "Must be an absolute path");
+
+// Variables the worker needs (ROADMAP section 15).
 const envSchema = z.object({
   NODE_ENV: nodeEnvSchema,
   LOG_LEVEL: logLevelSchema.default("info"),
@@ -32,6 +42,14 @@ const envSchema = z.object({
   // Phase 2 adds `buildah-job` and `kubernetes`.
   BUILDER: z.enum(["docker"]).default("docker"),
   DEPLOYER: z.enum(["docker"]).default("docker"),
+  // Deploys (ROADMAP 1.5).
+  LIMAN_BASE_DOMAIN: baseDomainSchema,
+  DEPLOY_HEALTH_TIMEOUT_SECONDS: intSchema(10, 600).default(60),
+  TRAEFIK_DYNAMIC_DIR: directorySchema.default("/traefik/dynamic"),
+  // Traefik's API on its internal entry point; the worker asks it whether a route is loaded.
+  TRAEFIK_API_URL: urlSchema(["http:", "https:"]).default("http://traefik-internal:8080"),
+  APP_DEFAULT_MEMORY_MB: intSchema(32, 65_536).default(256),
+  APP_DEFAULT_CPUS: decimalSchema(0.05, 64).default(0.5),
 });
 
 export interface Config {
@@ -53,6 +71,15 @@ export interface Config {
   readonly buildTimeoutSeconds: number;
   readonly builder: "docker";
   readonly deployer: "docker";
+  readonly deploy: {
+    /** Apps are served at `<subdomain>.<baseDomain>`. */
+    readonly baseDomain: string;
+    readonly healthTimeoutSeconds: number;
+    readonly traefikDynamicDir: string;
+    readonly traefikApiUrl: string;
+    readonly memoryMb: number;
+    readonly cpus: number;
+  };
 }
 
 /** Reads and validates the environment once. Throws `EnvValidationError` on bad input. */
@@ -73,5 +100,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     buildTimeoutSeconds: parsed.BUILD_TIMEOUT_SECONDS,
     builder: parsed.BUILDER,
     deployer: parsed.DEPLOYER,
+    deploy: Object.freeze({
+      baseDomain: parsed.LIMAN_BASE_DOMAIN,
+      healthTimeoutSeconds: parsed.DEPLOY_HEALTH_TIMEOUT_SECONDS,
+      traefikDynamicDir: parsed.TRAEFIK_DYNAMIC_DIR,
+      traefikApiUrl: parsed.TRAEFIK_API_URL,
+      memoryMb: parsed.APP_DEFAULT_MEMORY_MB,
+      cpus: parsed.APP_DEFAULT_CPUS,
+    }),
   });
 }

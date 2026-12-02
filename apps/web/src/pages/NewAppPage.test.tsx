@@ -262,6 +262,7 @@ const createdApp = {
   status: "active",
   createdAt: "2026-11-27T10:00:00.000Z",
   updatedAt: "2026-11-27T10:00:00.000Z",
+  envChangedAt: null,
 };
 
 function wizardRoutes(extra: Routes = {}) {

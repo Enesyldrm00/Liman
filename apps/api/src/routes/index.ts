@@ -5,6 +5,7 @@ import { loadSession } from "../middleware/session.js";
 import { appsRouter, type AppRouteDeps } from "./apps.js";
 import { authRouter, type AuthRouteDeps } from "./auth.js";
 import { buildsRouter, type BuildRouteDeps } from "./builds.js";
+import { deploymentsRouter, type DeploymentRouteDeps } from "./deployments.js";
 import { envRouter, type EnvRouteDeps } from "./env.js";
 import { githubRouter, type GitHubRouteDeps } from "./github.js";
 import { webhookRouter, type WebhookRouteDeps } from "../webhooks/router.js";
@@ -14,6 +15,7 @@ export type ApiDeps = AuthRouteDeps &
   AppRouteDeps &
   EnvRouteDeps &
   BuildRouteDeps &
+  DeploymentRouteDeps &
   WebhookRouteDeps;
 
 /** Mounts everything under `/api`. Pass the result to `createApp({ registerRoutes })`. */
@@ -38,5 +40,6 @@ export function apiRoutes(deps: ApiDeps): (app: Express) => void {
     app.use("/api", envRouter(deps));
     app.use("/api", appsRouter(deps));
     app.use("/api", buildsRouter(deps));
+    app.use("/api", deploymentsRouter(deps));
   };
 }

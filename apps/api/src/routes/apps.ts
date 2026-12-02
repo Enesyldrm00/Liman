@@ -57,6 +57,7 @@ export function toApiApp(row: AppRow, config: Config): App {
     status: row.status,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
+    envChangedAt: row.envChangedAt?.toISOString() ?? null,
   };
 }
 

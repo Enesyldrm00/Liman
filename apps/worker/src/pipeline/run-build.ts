@@ -1,9 +1,16 @@
-import { EnvDecryptError, errorFields, type Database, type EnvCipher } from "@liman/db";
+import {
+  EnvDecryptError,
+  errorFields,
+  type Database,
+  type DbClient,
+  type EnvCipher,
+} from "@liman/db";
 import { WORKER_CANCELLABLE_BUILD_STATUSES } from "@liman/shared";
 import type { Logger } from "pino";
 import type { Builder } from "../builders/builder.js";
 import type { Deployer } from "../deployers/deployer.js";
 import { discardBuildLogs, type BuildLogWriter, type BuildLogs } from "../logs/writer.js";
+import { STALE_MESSAGE, runDeployStep } from "./deploy.js";
 import { loadEnvSecrets } from "./env-secrets.js";
 import { AbortedError, StepError, abortReason, throwIfAborted } from "./errors.js";
 import {
@@ -13,6 +20,7 @@ import {
   failBuild,
   finishDeploy,
   heartbeat,
+  skipBuildDeploy,
   startDeploy,
   type ActiveStage,
   type ClaimedBuild,
@@ -43,6 +51,8 @@ export const DEFAULT_TIMING: Omit<PipelineTiming, "buildTimeoutMs"> = {
 
 export interface PipelineDeps {
   db: Database;
+  /** For the per-app deploy lock (a session-level advisory lock needs its own connection). */
+  pool: DbClient["pool"];
   cancelFlags: CancelFlags;
   builder: Builder;
   deployer: Deployer;
@@ -256,24 +266,44 @@ async function runClaimed(
     // From here on the build is not cancelled and not timed out: a deploy runs to its end.
     buildPhaseOver = true;
     stopBuildTimers();
-    const deploymentId = await startDeploy(db, claimed, imageRef);
-    if (deploymentId === null) throw new OwnershipLost();
+    const started = await startDeploy(db, claimed, imageRef);
+    if (started.kind === "lost") throw new OwnershipLost();
+    if (started.kind === "app_deleting") {
+      log("system", APP_DELETING_MESSAGE);
+      return (await cancelBuild(db, buildId, "pushing", APP_DELETING_MESSAGE))
+        ? "cancelled"
+        : "lost";
+    }
+    const { deploymentId } = started;
     stage = "deploying";
     log("system", "▶ deploying");
     buildLogger.info({ imageRef, deploymentId }, "image pushed, deploying");
 
-    await deps.deployer.deploy(
+    const deployed = await runDeployStep(
+      deps,
+      { appId: claimed.appId, buildId, deploymentId, imageRef },
       {
-        appId: claimed.appId,
-        buildId,
-        deploymentId,
-        imageRef,
-        port: claimed.app.port,
-        healthPath: claimed.app.healthPath,
+        signal: AbortSignal.any([shutdown, lostController.signal]),
+        log,
+        addSecrets: (values) => {
+          writer.addSecrets(values);
+        },
+        finish: async () => {
+          const done = await finishDeploy(db, claimed, deploymentId);
+          // The build is final now: a heartbeat answering "not running" after this is
+          // expected and must not abort the deploy step, which still releases its lock.
+          if (done) finished = true;
+          return done;
+        },
       },
-      { signal: AbortSignal.any([shutdown, lostController.signal]), log },
     );
-    if (!(await finishDeploy(db, claimed, deploymentId))) throw new OwnershipLost();
+    if (deployed === "lost") throw new OwnershipLost();
+    if (deployed === "stale" || deployed === "app_deleting") {
+      const message = deployed === "stale" ? STALE_MESSAGE : APP_DELETING_MESSAGE;
+      log("system", message);
+      buildLogger.info({ reason: deployed }, "deploy skipped");
+      return (await skipBuildDeploy(db, buildId, message)) ? "cancelled" : "lost";
+    }
     log("system", "✔ Build succeeded");
     buildLogger.info("build succeeded");
     return "succeeded";
@@ -309,6 +339,10 @@ async function runClaimed(
       outcome = "failed";
     } else if (error instanceof StepError) {
       done = await failBuild(db, buildId, stage, error.message);
+      outcome = "failed";
+    } else if (error instanceof EnvDecryptError) {
+      // The deploy reads the env again; the key can have changed since the claim.
+      done = await failBuild(db, buildId, stage, ENV_DECRYPT_MESSAGE);
       outcome = "failed";
     } else {
       buildLogger.error({ stage, ...errorFields(error) }, "build failed with an unexpected error");

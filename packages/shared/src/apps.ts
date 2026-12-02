@@ -98,6 +98,12 @@ export const appSchema = z.object({
   status: z.enum(APP_STATUSES),
   createdAt: z.iso.datetime(),
   updatedAt: z.iso.datetime(),
+  /**
+   * When the env last changed (a value set or a key removed); null if never. Newer than the
+   * active deployment means the running version has the old env: the panel offers a
+   * redeploy (ADR-0009).
+   */
+  envChangedAt: z.iso.datetime().nullable(),
 });
 export type App = z.infer<typeof appSchema>;
 
