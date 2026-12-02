@@ -1,6 +1,6 @@
 # Liman — Claude Code çalışma kuralları
 
-Repo: https://github.com/Enesyldrm00/Liman-Mini-Pass — tüm commit, dal, PR, issue, etiket ve release bu repoya gider (origin). Başka bir repoya push etme; origin farklıysa dur ve Enes'e sor.
+Repo: https://github.com/Enesyldrm00/Liman — tüm commit, dal, PR, issue, etiket ve release bu repoya gider (origin). Başka bir repoya push etme; origin farklıysa dur ve Enes'e sor.
 
 Başlamadan önce docs/ROADMAP.md dosyasını oku (özellikle Bölüm 0, 16 ve sondaki "Ek — Yeni Sohbet İçin Bağlam"). Sonra docs/NOTES.md dosyasını, açık issue/PR'ları ve son commit'leri inceleyip hangi fazda ve alt bölümde kaldığımızı tespit et; Enes'e teyit ettir.
 

@@ -11,7 +11,7 @@ Production gets a separate App (phase 4) with `https://` URLs and its own key an
 | Setting         | Value                                             |
 | --------------- | ------------------------------------------------- |
 | App name        | `liman-dev-06` (names are global on GitHub)       |
-| Homepage URL    | `https://github.com/Enesyldrm00/Liman-Mini-Pass`  |
+| Homepage URL    | `https://github.com/Enesyldrm00/Liman`            |
 | Callback URL    | `http://liman.localhost/api/auth/github/callback` |
 | Setup URL       | `http://liman.localhost/api/github/setup`         |
 | Webhook URL     | your smee.io channel (step 1)                     |
@@ -45,7 +45,7 @@ Go to **GitHub → Settings → Developer settings → GitHub Apps → New GitHu
 **Basic information**
 
 - **GitHub App name:** `liman-dev-06`. App names are global on GitHub and `liman-dev` was already taken. If you set up another App and this name is taken too, pick another one and use it as `GITHUB_APP_SLUG`.
-- **Homepage URL:** `https://github.com/Enesyldrm00/Liman-Mini-Pass`
+- **Homepage URL:** `https://github.com/Enesyldrm00/Liman`
 
 **Identifying and authorizing users**
 
