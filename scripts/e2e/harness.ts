@@ -7,7 +7,7 @@ import {
   type Deployment,
 } from "@liman/shared";
 import { z } from "zod";
-import { LimanApi } from "./api.js";
+import { isTransientError, LimanApi } from "./api.js";
 import type { E2eConfig } from "./config.js";
 import { request } from "./http.js";
 import { resolveScenarioCommits, type ScenarioCommits, type ScenarioTag } from "./tags.js";
@@ -21,8 +21,11 @@ import { sendPush, type PushTarget } from "./webhook.js";
 const SAMPLE_PORT = 3000;
 const SAMPLE_HEALTH_PATH = "/healthz";
 
-/** Generous: a cold build pulls the Node base image. */
-export const BUILD_TIMEOUT_MS = 5 * 60_000;
+/**
+ * Longer than the worker can take, so the worker decides a slow build, not the script:
+ * BUILD_TIMEOUT_SECONDS (600) for clone, build and push, plus up to 60 s of health check.
+ */
+export const BUILD_TIMEOUT_MS = 12 * 60_000;
 /** Liman's own health check gives up after 60 s; a deploy finishes well within this. */
 export const RELEASE_TIMEOUT_MS = 3 * 60_000;
 
@@ -143,8 +146,23 @@ export async function push(h: Harness, tag: ScenarioTag): Promise<void> {
     commitSha: h.commits[tag],
     message: `liman-e2e: ${tag}`,
   });
-  if (delivery.status !== 200) {
-    throw new Error(`push ${tag}: webhook answered ${String(delivery.status)} ${delivery.body}`);
+  const answer = pushAnswerSchema.safeParse(safeJson(delivery.body));
+  // One build for the one app on this branch. "already_built" (the replay guard) or a 202
+  // "ignored" would otherwise only show up as a timeout minutes later.
+  if (delivery.status !== 200 || !answer.success || answer.data.builds !== 1) {
+    throw new Error(
+      `push ${tag}: expected one queued build, got HTTP ${String(delivery.status)} ${delivery.body}`,
+    );
+  }
+}
+
+const pushAnswerSchema = z.object({ status: z.string(), builds: z.number() });
+
+function safeJson(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return undefined;
   }
 }
 
@@ -154,6 +172,7 @@ export function waitForBuild(h: Harness, app: App, tag: ScenarioTag): Promise<Bu
   return waitFor({
     what: `the build of ${tag}`,
     timeoutMs: BUILD_TIMEOUT_MS,
+    transient: isTransientError,
     probe: async () => {
       const build = (await h.api.builds(app.id)).find((b) => b.commitSha === sha);
       return {
@@ -211,6 +230,7 @@ export function waitForDeployment(h: Harness, app: App, deploymentId: string): P
   return waitFor({
     what: `deployment ${deploymentId} to finish`,
     timeoutMs: RELEASE_TIMEOUT_MS,
+    transient: isTransientError,
     probe: async () => {
       const d = (await h.api.deployments(app.id)).find((x) => x.id === deploymentId);
       return { done: d && d.status !== "pending" ? d : undefined, seen: d?.status };

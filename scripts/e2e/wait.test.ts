@@ -52,3 +52,45 @@ describe("waitFor", () => {
     await expect(wait).rejects.toThrow("waiting for release good; last seen: release bad-health");
   });
 });
+
+describe("waitFor with transient errors", () => {
+  it("keeps waiting through an error the caller calls transient", async () => {
+    let calls = 0;
+    const result = await waitFor({
+      what: "a flaky probe",
+      timeoutMs: 1000,
+      intervalMs: 1,
+      transient: (error) => error instanceof Error && error.message === "502",
+      probe: () => {
+        calls += 1;
+        if (calls === 1) return Promise.reject(new Error("502"));
+        return Promise.resolve({ done: "ok", seen: calls });
+      },
+    });
+    expect(result).toBe("ok");
+  });
+
+  it("stops at once on any other error", async () => {
+    const wait = waitFor({
+      what: "a probe",
+      timeoutMs: 1000,
+      intervalMs: 1,
+      transient: () => false,
+      probe: () => Promise.reject(new Error("401")),
+    });
+    await expect(wait).rejects.toThrow("401");
+  });
+
+  it("reports the last transient error when it times out", async () => {
+    let clock = 0;
+    const wait = waitFor({
+      what: "the API",
+      timeoutMs: 1000,
+      intervalMs: 1,
+      now: () => (clock += 600),
+      transient: () => true,
+      probe: () => Promise.reject(new Error("connect ECONNREFUSED")),
+    });
+    await expect(wait).rejects.toThrow("last seen: error: connect ECONNREFUSED");
+  });
+});

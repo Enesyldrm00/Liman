@@ -13,12 +13,14 @@ export class WaitTimeout extends Error {
 /**
  * Calls `probe` every `intervalMs` until it returns a value other than undefined.
  * `describe` reports the last probe result in the timeout error. A probe that throws ends
- * the wait with that error.
+ * the wait with that error, unless `transient` says the error is worth another try (a
+ * restarting API, a dropped connection): then it counts as what was last seen.
  */
 export async function waitFor<T, P>(options: {
   what: string;
   probe: () => Promise<{ done: T | undefined; seen: P }>;
   describe?: (seen: P) => string;
+  transient?: (error: unknown) => boolean;
   timeoutMs: number;
   intervalMs?: number;
   now?: () => number;
@@ -26,12 +28,16 @@ export async function waitFor<T, P>(options: {
   const now = options.now ?? Date.now;
   const deadline = now() + options.timeoutMs;
   for (;;) {
-    const { done, seen } = await options.probe();
-    if (done !== undefined) return done;
-    if (now() >= deadline) {
-      const last = options.describe ? options.describe(seen) : String(seen);
-      throw new WaitTimeout(options.what, options.timeoutMs, last);
+    let last: string;
+    try {
+      const { done, seen } = await options.probe();
+      if (done !== undefined) return done;
+      last = options.describe ? options.describe(seen) : String(seen);
+    } catch (error) {
+      if (!options.transient?.(error)) throw error;
+      last = `error: ${error instanceof Error ? error.message : String(error)}`;
     }
+    if (now() >= deadline) throw new WaitTimeout(options.what, options.timeoutMs, last);
     await sleep(options.intervalMs ?? 1000);
   }
 }

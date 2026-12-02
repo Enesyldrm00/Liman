@@ -37,6 +37,21 @@ export class ApiError extends Error {
   }
 }
 
+const TRANSIENT_NETWORK_CODES = new Set(["ECONNREFUSED", "ECONNRESET", "EPIPE", "ETIMEDOUT"]);
+
+/**
+ * Worth another try while polling: the API restarting or briefly overloaded (5xx, 429), a
+ * dropped connection, a request timeout. A 4xx such as an expired session is not.
+ */
+export function isTransientError(error: unknown): boolean {
+  if (error instanceof ApiError) return error.status >= 500 || error.status === 429;
+  if (!(error instanceof Error)) return false;
+  const code = (error as NodeJS.ErrnoException).code;
+  return (
+    (code !== undefined && TRANSIENT_NETWORK_CODES.has(code)) || /timed out/.test(error.message)
+  );
+}
+
 export class LimanApi {
   constructor(private readonly config: E2eConfig) {}
 
