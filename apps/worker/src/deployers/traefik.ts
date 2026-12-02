@@ -115,3 +115,47 @@ export async function waitForRoute(options: {
   }
   return false;
 }
+
+/** The upstream a route file sends traffic to; null when the file has none. */
+export function routeUpstream(content: string): string | null {
+  const match = /^\s*- url: (".*")\s*$/m.exec(content);
+  if (!match?.[1]) return null;
+  try {
+    const value: unknown = JSON.parse(match[1]);
+    return typeof value === "string" ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Puts the app's previous route back after a deploy that did not stick, then waits until
+ * Traefik serves it again. Only after that may the new container go: removed earlier, it
+ * would answer 502 until Traefik reloads the file (1.5 review). The wait has its own
+ * timeout and ignores shutdown, which is often why a deploy is reverted. False when
+ * Traefik did not confirm in time; the caller removes the container anyway.
+ */
+export async function restoreRoute(options: {
+  dir: string;
+  appId: string;
+  /** The route file as it was before the deploy; null when the app had none. */
+  previous: string | null;
+  apiUrl: string | null;
+  timeoutMs?: number;
+}): Promise<boolean> {
+  if (options.previous === null) {
+    // Nothing was live before: there is no old version to wait for.
+    await removeRoute(options.dir, options.appId);
+    return true;
+  }
+  await writeRoute(options.dir, options.appId, options.previous);
+  const upstream = routeUpstream(options.previous);
+  if (options.apiUrl === null || upstream === null) return true;
+  return waitForRoute({
+    apiUrl: options.apiUrl,
+    appId: options.appId,
+    upstream,
+    signal: new AbortController().signal,
+    ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+  });
+}

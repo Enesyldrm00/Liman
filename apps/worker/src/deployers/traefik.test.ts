@@ -9,8 +9,10 @@ import {
   listRouteApps,
   readRoute,
   removeRoute,
+  restoreRoute,
   routeFile,
   routeFileName,
+  routeUpstream,
   upstreamUrl,
   waitForRoute,
   writeRoute,
@@ -44,6 +46,12 @@ describe("route files", () => {
     await removeRoute(dir, APP);
     await removeRoute(dir, APP); // already gone is fine
     expect(await listRouteApps(dir)).toEqual([]);
+  });
+
+  it("reads the upstream back from a route file", () => {
+    const content = routeFile(APP, "sample.localhost", upstreamUrl("d-abc", 3000));
+    expect(routeUpstream(content)).toBe("http://d-abc:3000");
+    expect(routeUpstream("http: {}\n")).toBeNull();
   });
 
   it("lists only Liman's app files", async () => {
@@ -108,5 +116,36 @@ describe("waitForRoute", () => {
         timeoutMs: 300,
       }),
     ).toBe(false);
+  });
+
+  it("puts the previous route back and waits until Traefik serves it (1.5 review)", async () => {
+    const previous = routeFile(APP, "sample.localhost", "http://d-old:3000");
+    await writeRoute(dir, APP, routeFile(APP, "sample.localhost", "http://d-new:3000"));
+    current = "http://d-new:3000";
+    let restoredAt = 0;
+    setTimeout(() => {
+      restoredAt = Date.now();
+      current = "http://d-old:3000";
+    }, 300);
+    expect(await restoreRoute({ dir, appId: APP, previous, apiUrl, timeoutMs: 3_000 })).toBe(true);
+    // It returned only once Traefik reported the old upstream, not right after the write.
+    expect(restoredAt).toBeGreaterThan(0);
+    expect(await readRoute(dir, APP)).toBe(previous);
+    await removeRoute(dir, APP);
+  });
+
+  it("reports false when Traefik does not confirm the restored route in time", async () => {
+    current = "http://d-new:3000";
+    const previous = routeFile(APP, "sample.localhost", "http://d-old:3000");
+    expect(await restoreRoute({ dir, appId: APP, previous, apiUrl, timeoutMs: 300 })).toBe(false);
+    await removeRoute(dir, APP);
+  });
+
+  it("removes the route without waiting when the app had none before", async () => {
+    await writeRoute(dir, APP, routeFile(APP, "sample.localhost", "http://d-new:3000"));
+    const before = asked.length;
+    expect(await restoreRoute({ dir, appId: APP, previous: null, apiUrl })).toBe(true);
+    expect(await readRoute(dir, APP)).toBeNull();
+    expect(asked.length).toBe(before);
   });
 });

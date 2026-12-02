@@ -21,6 +21,7 @@ import {
   listRouteApps,
   readRoute,
   removeRoute,
+  restoreRoute,
   routeFile,
   upstreamUrl,
   waitForRoute,
@@ -100,6 +101,20 @@ export function createDockerDeployer(options: DockerDeployerOptions): Deployer {
     memoryMb: options.memoryMb,
     cpus: options.cpus,
   });
+
+  /** Restores the previous route and waits for Traefik to serve it again (see restoreRoute). */
+  async function putBackRoute(appId: string, previous: string | null) {
+    const confirmed = await restoreRoute({
+      dir,
+      appId,
+      previous,
+      apiUrl: options.traefikApiUrl,
+      ...(options.routeWaitMs === undefined ? {} : { timeoutMs: options.routeWaitMs }),
+    });
+    if (!confirmed) {
+      options.logger.warn({ appId }, "Traefik did not confirm the restored route in time");
+    }
+  }
 
   /** Removes every container of the app except `keep`; errors are logged, not thrown. */
   async function retire(appId: string, keep: string | null, graceful: boolean) {
@@ -201,9 +216,7 @@ export function createDockerDeployer(options: DockerDeployerOptions): Deployer {
         // The new version never became the live one: put the old route back, drop the new
         // container. The old container was not touched.
         if (switched) {
-          await (
-            previous === null ? removeRoute(dir, spec.appId) : writeRoute(dir, spec.appId, previous)
-          ).catch((restoreError: unknown) => {
+          await putBackRoute(spec.appId, previous).catch((restoreError: unknown) => {
             options.logger.error(
               { appId: spec.appId, errorMessage: (restoreError as Error).message },
               "could not restore the previous route",
@@ -225,9 +238,7 @@ export function createDockerDeployer(options: DockerDeployerOptions): Deployer {
           for (const old of removed) hooks.log("system", `Stopped and removed ${old}`);
         },
         async revert() {
-          await (previous === null
-            ? removeRoute(dir, spec.appId)
-            : writeRoute(dir, spec.appId, previous));
+          await putBackRoute(spec.appId, previous);
           await removeContainer(api, name);
         },
       };
