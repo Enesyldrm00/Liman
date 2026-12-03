@@ -138,7 +138,7 @@ describe("build now", () => {
     ],
     [
       apiError(502, "upstream_failed", "GitHub request failed"),
-      "GitHub did not answer. Please try again.",
+      "GitHub did not answer. Wait a few seconds and try again.",
     ],
   ])("explains a refused build (%#)", async (answer, text) => {
     signedIn({ [`POST ${appPath}/builds`]: answer });

@@ -113,7 +113,7 @@ function buildErrorText(error: Error) {
     // 409s carry a message meant for people (deleting, suspended, branch gone).
     if (error.status === 409) return error.message;
     if (error.status === 429) return "A build was just started. Wait a few seconds.";
-    if (error.status === 502) return "GitHub did not answer. Please try again.";
+    if (error.status === 502) return "GitHub did not answer. Wait a few seconds and try again.";
   }
   return "Could not start the build. Please try again.";
 }
