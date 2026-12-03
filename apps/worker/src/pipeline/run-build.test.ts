@@ -120,14 +120,20 @@ describe("happy path", () => {
     const build = await seedBuild(testDb.client, app.id);
     const seen: string[] = [];
     fakeBuilder.set({ stageMs: 30 });
-    const watcher = setInterval(() => {
-      void getBuild(testDb.client, build.id).then((row) => {
+    // Each read is awaited and the loop is awaited before the test ends: a read still in
+    // flight could otherwise resolve after the next test truncates the tables.
+    const watching = { on: true };
+    const watcher = (async () => {
+      while (watching.on) {
+        const row = await getBuild(testDb.client, build.id);
         if (seen.at(-1) !== row.status) seen.push(row.status);
-      });
-    }, 5);
+        await new Promise((r) => setTimeout(r, 5));
+      }
+    })();
 
     const outcome = await runBuild(deps(), build.id, never());
-    clearInterval(watcher);
+    watching.on = false;
+    await watcher;
 
     expect(outcome).toBe("succeeded");
     expect(seen).toEqual(expect.arrayContaining(["cloning", "building", "pushing"]));
