@@ -70,6 +70,8 @@ const github = {
   head: null as BranchHead | null,
   fail: false,
   calls: [] as string[],
+  /** Runs while the branch is looked up: a change that lands during the GitHub calls. */
+  duringLookup: null as (() => Promise<void>) | null,
 };
 
 const fakeGitHubApp: GitHubApp = {
@@ -80,9 +82,10 @@ const fakeGitHubApp: GitHubApp = {
     if (github.fail) return Promise.reject(new GitHubApiError("repos_http_500", 500));
     return Promise.resolve(github.repos.get(installationId)?.find((r) => r.id === repoId) ?? null);
   },
-  getBranch(installationId, fullName, branch) {
+  async getBranch(installationId, fullName, branch) {
     github.calls.push(`branch ${String(installationId)} ${fullName} ${branch}`);
-    return Promise.resolve(github.head);
+    await github.duringLookup?.();
+    return github.head;
   },
 };
 
@@ -114,6 +117,7 @@ beforeEach(async () => {
   };
   github.fail = false;
   github.calls.length = 0;
+  github.duringLookup = null;
   queued.length = 0;
   queueDown = false;
 });
@@ -426,5 +430,54 @@ describe("POST /api/apps/:id/builds", () => {
     };
     const res = await post(app.id, owner.cookie).expect(202);
     expect(buildSchema.parse(res.body).commitMessage).toHaveLength(2000);
+  });
+
+  it("answers 409 when the app is deleted during the GitHub calls", async () => {
+    const { owner, app } = await setup();
+    github.duringLookup = async () => {
+      await dbClient.db.update(apps).set({ status: "deleting" }).where(eq(apps.id, app.id));
+    };
+    const res = await post(app.id, owner.cookie).expect(409);
+    expect(apiErrorSchema.parse(res.body).error.message).toBe("App is being deleted");
+    expect(await appBuilds(app.id)).toHaveLength(0);
+    expect(queued).toHaveLength(0);
+  });
+
+  it("answers 409 and leaves the new branch's build alone when the branch changes meanwhile", async () => {
+    const { owner, app } = await setup();
+    let pushBuild = "";
+    github.duringLookup = async () => {
+      await dbClient.db.update(apps).set({ branch: "dev" }).where(eq(apps.id, app.id));
+      pushBuild = (await addBuild(app.id, "queued", "d".repeat(40))).id;
+    };
+    const res = await post(app.id, owner.cookie).expect(409);
+    expect(apiErrorSchema.parse(res.body).error.message).toMatch(/branch changed/);
+    const rows = await appBuilds(app.id);
+    expect(rows.map((b) => [b.id, b.status])).toEqual([[pushBuild, "queued"]]);
+  });
+
+  it("answers 409 when the installation is suspended during the GitHub calls", async () => {
+    const { owner, installation, app } = await setup();
+    github.duringLookup = async () => {
+      await dbClient.db
+        .update(githubInstallations)
+        .set({ suspendedAt: new Date() })
+        .where(eq(githubInstallations.id, installation.id));
+    };
+    const res = await post(app.id, owner.cookie).expect(409);
+    expect(apiErrorSchema.parse(res.body).error.message).toMatch(/suspended/);
+    expect(await appBuilds(app.id)).toHaveLength(0);
+  });
+
+  it("cuts a very long author name", async () => {
+    const { owner, app } = await setup();
+    github.head = {
+      name: "main",
+      commitSha: HEAD_SHA,
+      commitMessage: null,
+      commitAuthor: "a".repeat(1000),
+    };
+    const res = await post(app.id, owner.cookie).expect(202);
+    expect(buildSchema.parse(res.body).commitAuthor).toHaveLength(255);
   });
 });

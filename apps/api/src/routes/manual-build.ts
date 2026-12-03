@@ -1,6 +1,6 @@
-import { apps, builds, type Database } from "@liman/db";
+import { apps, builds, githubInstallations, type Database } from "@liman/db";
 import type { GitHubApp } from "@liman/github";
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { Router } from "express";
 import type { Redis } from "ioredis";
 import { replaceQueuedBuild, startBuilds } from "../builds/enqueue.js";
@@ -79,13 +79,29 @@ export function manualBuildRouter(deps: ManualBuildRouteDeps): Router {
 
     const result = await db.transaction(async (tx) => {
       // Same lock as a push: a DELETE cannot mark the app `deleting` halfway through, and
-      // a concurrent push for the app waits, so only one `queued` build is left.
+      // a concurrent push for the app waits, so only one `queued` build is left. The app
+      // is checked again under the lock: it may have changed during the GitHub calls.
       const [locked] = await tx
-        .select({ status: apps.status })
+        .select({ status: apps.status, branch: apps.branch, repoId: apps.repoId })
         .from(apps)
         .where(eq(apps.id, app.id))
         .for("no key update");
-      if (locked?.status !== "active") return null;
+      if (locked?.status !== "active") return "deleting" as const;
+      // A PATCH moved the app to another branch: this commit is no longer its code, and
+      // a push build of the new branch must not be cancelled for it.
+      if (locked.branch !== app.branch || locked.repoId !== app.repoId) {
+        return "changed" as const;
+      }
+      // Suspended or uninstalled meanwhile; held like the app creation does.
+      const [usable] = await tx
+        .select({ id: githubInstallations.id })
+        .from(githubInstallations)
+        .where(
+          and(eq(githubInstallations.id, installation.id), isNull(githubInstallations.suspendedAt)),
+        )
+        .for("key share");
+      if (!usable) return "suspended" as const;
+
       const replaced = await replaceQueuedBuild(tx, {
         appId: app.id,
         trigger: "manual",
@@ -98,8 +114,21 @@ export function manualBuildRouter(deps: ManualBuildRouteDeps): Router {
       if (!build) throw new Error("manual build insert returned no row");
       return { build, cancelFlags: replaced.cancelFlags };
     });
-    if (!result) {
+    if (result === "deleting") {
       sendDeleting(res);
+      return;
+    }
+    if (result === "changed") {
+      sendError(
+        res,
+        409,
+        "conflict",
+        "The app's branch changed while the build started; try again",
+      );
+      return;
+    }
+    if (result === "suspended") {
+      sendError(res, 409, "conflict", "Installation is suspended on GitHub");
       return;
     }
 
