@@ -9,3 +9,6 @@ secrets/
 *.log
 .DS_Store
 *.tsbuildinfo
+CLAUDE.md
+docs/ROADMAP.md
+.claude/
