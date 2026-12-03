@@ -4,286 +4,140 @@ Faz özetleri ve mülakat hazırlığı. Alt bölüm notları önce "Taslak notl
 
 ## Taslak notlar
 
-### 1.1 Uygulama yönetimi
+Faz 2 alt bölümlerinin notları burada birikecek.
 
-- Uçlar: `GET/POST /api/apps`, `GET/PATCH/DELETE /api/apps/:id`, `GET/PUT /api/apps/:id/env`. Oluştururken kurulumun sahibi, repo (`findInstalledRepo`; ID ile doğrudan sorgu her public repoyu bulur) ve dal (`getBranch`) GitHub'dan kontrol ediliyor; eşleşme için yalnızca `repo_id` kullanılıyor. Subdomain yarışını DB'deki unique kısıt çözüyor (5 eşzamanlı istekten tam biri 201). PATCH yalnızca dal, port ve sağlık yolunu değiştiriyor; ad ve subdomain sabit. Liste subdomain'e göre sıralı, imleç son subdomain (base64url).
-- Env: AES-256-GCM, değer başına rastgele 12 baytlık nonce, `v1:` öneki, AAD = `app_id:key`. Kod `@liman/db`'de, çünkü API yazıyor, worker 1.5'te okuyacak ve panel bu paketi göremiyor. Anahtar açılışta `KeyObject` olarak ayrıştırılıyor; yoksa API başlamıyor. Değerler API'den hiç geri dönmüyor. PUT bütün listeyi alıyor: listede olmayan silinir, değeri boş gelen eski değerini korur (şifreli metni ve `updated_at`'i değişmez), yeni anahtar boş gelirse 400. PUT uygulama satırını `FOR NO KEY UPDATE` ile kilitliyor (1.2'deki build eklemelerinin FK kilidini bekletmez); eşzamanlı yazmalar sırayla işleniyor ve sonuç karışık bir liste olmuyor.
-- Silme: koşullu güncelleme `active → deleting`, commit'ten sonra `liman-pipeline` kuyruğuna `cleanup-app` (iş kimliği = app id), 202. Tekrar çağırmak güvenli: `deleting` bir uygulama için iş yeniden eklenir (aynı kimlik, çift iş yok), başarısız iş yeniden denenir. API commit ile kuyruk arasında çökerse silmeyi tekrar etmek yetiyor. İşi işleyecek worker 1.5'te geliyor; o zamana kadar uygulama `deleting`'de bekler ve subdomain dolu kalır. Panelde `deleting` bir uygulama için "Retry cleanup" düğmesi var (aynı DELETE).
-- 0.8'den kalan yarış gerçekti ve düzeltildi. Senkron, silinecek kurulumları tek bir `DELETE … WHERE NOT EXISTS (apps)` ile siliyordu. READ COMMITTED'da bu sorgu, aynı anda eklenen uygulamanın commit'ini bekledikten sonra NOT EXISTS'i eski anlık görüntüyle değerlendiriyor, uygulamayı görmüyor ve RESTRICT girişi 23001 ile düşürüyordu. Artık önce satırlar `FOR UPDATE` ile kilitleniyor, DELETE yeni bir sorgu olarak taze anlık görüntüyle çalışıyor; uygulama oluşturma da kurulum satırını `FOR KEY SHARE` ile tutuyor. Düzeltme geri alınınca test 23001 ile kırılıyor.
-- Panel: ana sayfa uygulama listesi oldu. `/apps/new` sihirbazı kurulum → repo → dal → ayrıntılar sırasıyla ilerliyor; ad ve subdomain repo adından öneriliyor, alanlar shared şemalarıyla önceden doğrulanıyor, API'nin alan hataları alanın yanında gösteriliyor. `/apps/:id` ayrıntıları, env düzenleyiciyi (değerler yalnızca yazılır, kayıttan sonra kutular boşalır) ve onaylı silmeyi içeriyor. Park alanından onaylı clickjacking koruması: Traefik middleware'i panel ve API cevaplarına `X-Frame-Options: DENY` ve `frame-ancestors 'none'` ekliyor (curl ile doğrulandı).
-- **Kırılgan noktalar:**
-  - Clickjacking başlıkları yalnızca Traefik'te; API'ye Traefik'siz gelen istek başlıksız döner. Faz 2'de K8s'te Traefik Middleware kaynağı olarak yeniden yazılmalı. Otomatik testi yok, yalnızca curl ile denendi.
-  - `express.json` sınırı rotaya göre değişiyor: env için 6.5 MB, diğerleri için 16 KB. Env router'ı apps router'ından **önce** bağlanmalı, yoksa 16 KB'lık parser env isteğini 413 ile reddeder (bir test bunu yakalıyor).
-  - Tamamlanmış bir `cleanup-app` işi Redis'te durduğu sürece (son 1000 iş) aynı kimlikle yeni iş eklenemez. Uygulama satırı iş bitince silindiği için bugün sorun değil; ama worker satırı silmeden işi başarılı bitirirse silme bir daha tetiklenemez (1.5'te dikkat).
-  - Kurulum kaldırılınca uygulamalara ne olacağı (RESTRICT) 1.2'deki webhook senkronunda karara bağlanacak.
-  - Env değişince çalışan uygulama yenilenmiyor; "Yeniden deploy et" uyarısı 1.5'te geliyor.
-  - 1.5 için: worker sağlık adresini `new URL(healthPath, base)` ile değil, sabit `http://<konteyner>:<port>` + yol birleştirerek kurmalı ve sonra host'u kontrol etmeli. Şema `//` ile başlayan ve `.`/`..` içeren yolları zaten reddediyor (güvenlik denetimi: `//redis:6379` iç ağa istek attırırdı). Worker git ve docker'ı `process.env`'i aktarmadan, açık bir `env` ile çalıştırmalı.
-  - Env'in toplam boyutu sınırsız: 100 × 32 KB = 3,2 MB, Linux'un `execve` sınırının (~2 MB) üstünde; kullanıcı kendi konteynerinin açılmasını engelleyebilir. Toplam sınır kararı Enes'te.
-  - Aynı başarısız işi eşzamanlı iki DELETE'in `retry` etmesine karşı `queue.ts`'de bir `try/catch` var, ama yarışı güvenilir şekilde üreten bir test yazılamadı (yazılan test düzeltmesiz de geçiyordu, kaldırıldı).
-- İnceleme ve güvenlik denetimi düzeltmeleri: panelin kendi host'u (`LIMAN_PUBLIC_URL`) subdomain olarak alınamıyor; GitHub'ın yeniden adlandırılmış dala yaptığı yönlendirme reddediliyor; env anahtarı en fazla 128 karakter; `url` alanı yalnızca http(s); sihirbaz forma eşlenemeyen alan hatalarını da gösteriyor; env kutuları parola yöneticilerine kapalı ve düz değerler mutation önbelleğinde kalmıyor; PATCH'in koşullu UPDATE'i ve kilit yarışları artık deterministik testlerle (`pg_stat_activity`) doğrulanıyor.
+## Faz 1 — Docker ile Çalışan Ürün · `v0.2.0`
 
-### 1.2 Webhook
+Faz 1'in sonunda Liman gösterilebilir bir ürün. Panelden bir repo ve dal seçip uygulama oluşturuyorsun. O dala push atınca Liman commit'i çekiyor, repodaki `Dockerfile` ile imajı build ediyor, registry'ye koyuyor ve konteyneri `<subdomain>.localhost` adresinde yayına alıyor. Build logu panelde canlı akıyor. Yeni sürüm ancak sağlık kontrolünden geçerse trafiği alıyor; geçmezse eski sürüm çalışmaya devam ediyor. Deploy geçmişinden rollback ve redeploy yapılabiliyor. "Build now" ile push beklemeden build başlatılabiliyor. Gerçek stack'te push'tan yayına ortanca süre 11,2 sn. CI'da 956 test çalışıyor; uçtan uca senaryoların hepsi `pnpm e2e` ile gerçek stack'te geçiyor.
 
-- İnceleme ve güvenlik denetimi sonrası: uç, gövdeyi okumadan önce `Content-Encoding` (415), imza biçimi (401) ve teslimat başlıklarını (400) kontrol ediyor; `inflate` kapalı. Böylece imzasız biri sıkıştırılmış küçük gövdelerle her istekte 25 MB açtıramıyor. Kurulum şeması olaya özgü alanları istiyor ve başka App'in olayları yok sayılıyor (olay adı imzalı değil). Bütün uygulamalar commit'i zaten build ettiyse cevap `already_built`. Redis `MULTI` cevabındaki komut hataları loglanıyor. smee kendi `liman-webhooks` ağında, yalnızca API'ye ulaşıyor. Eşzamanlı push'lar için iki yeni test kilidi kaldırınca kırılıyor.
+### Ne yapıldı, neden böyle
 
-- `POST /api/webhooks/github` Origin kontrolünden ve oturumdan önce bağlanıyor; tek kanıt HMAC imzası (ADR-0003). Gövde `express.raw` ile 25 MB'a kadar ham bayt olarak alınıyor. `X-Hub-Signature-256` önce biçim olarak (`sha256=` + 64 küçük hex) kontrol ediliyor, sonra ham gövdenin HMAC'iyle `timingSafeEqual` ile karşılaştırılıyor. İmza doğrulanmadan hiçbir şey ayrıştırılmıyor ya da yazılmıyor; geçersizse 401. Doğrulama GitHub'ın dokümandaki örnek imzasıyla da test ediliyor. `GITHUB_WEBHOOK_SECRET` zorunlu (en az 20 karakter).
-- Push: tag, dal silme ve dal olmayan ref'ler 202 ile yok sayılıyor. Eşleşme `repo_id` + dal + kurulumun GitHub ID'si + `active` uygulama; her eşleşen uygulamaya bir build (senaryo 9). Eşleşme yoksa 202 ve hiçbir kayıt yok. Tek transaction: eşleşen uygulamalar `FOR NO KEY UPDATE OF apps` ile kilitleniyor, delivery `ON CONFLICT DO NOTHING` ile yazılıyor (satır dönmezse "duplicate", senaryo 7), uygulamanın `queued` build'leri koşullu güncellemeyle `cancelled` oluyor (senaryo 1), yeni build ekleniyor. Commit'ten sonra çalışan build'lere (`cloning/building/pushing`) `liman:build:<id>:cancel` bayrağı (TTL 1 saat, senaryo 2) ve `build` işleri (iş kimliği = build id). `deploying` build'e dokunulmuyor (senaryo 3). Redis o anda düşerse build'ler kalıyor; 1.3'teki reconciler kuyruğa ekleyecek (senaryo 8).
-- Park alanından onaylı tekrar koruması: aynı uygulama ve commit için push kaynaklı bir build varsa yenisi açılmıyor (`alreadyBuilt`). Delivery kimliği imzanın kapsamında değil, smee kanalını gören biri imzalı gövdeyi yeni bir kimlikle yeniden gönderebilirdi.
-- Kurulum olayları (ADR-0021): yalnızca var olan satırlar güncelleniyor; `created` satır açmıyor (ADR-0002). `suspend`/`unsuspend` `suspended_at`'i değiştiriyor, `deleted` uygulaması olmayan satırı siliyor; uygulaması olan satır kalıyor ve askıda gibi işaretleniyor, uygulamalar çalışmaya devam ediyor.
-- smee: compose'da `webhooks` profilli `smee` servisi (`pnpm stack:webhooks`), `smee-client` sabit sürümle. Konteynere `.env`'den yalnızca `SMEE_URL` geçiyor.
-- Ölçüm: testte 50 push'ta p95 **19 ms** (hedef 200 ms; uç yalnızca DB ve Redis'e yazıyor, GitHub'a gitmiyor).
-- Uçtan uca (smee üzerinden, GitHub'ın "redeliver" API'siyle): dal silme push'u imzayı geçip 202 `branch_deleted` aldı; Liman reposunun `main` dalı için geçici bir uygulamayla gerçek bir push teslimatı tek bir `queued` build ve `build` işi açtı; aynı teslimatın tekrarı `duplicate` döndü. Test uygulaması ve build'i sonra silindi.
-- **Kırılgan noktalar:**
-  - smee.io gövdeyi ayrıştırıp yeniden JSON'a çeviriyor; şimdiye kadar baytlar aynı çıktı ve imza tuttu, ama GitHub kaçışlı bir karakter gönderirse (ör. ` `) lokalde 401 görülebilir. Üretimde GitHub doğrudan API'ye gönderiyor.
-  - GitHub'ın "Redeliver"ı aynı delivery kimliğini kullanıyor: tekrar gönderilen teslimat `duplicate` olur. Yeniden denemek için yeni commit gerekir.
-  - Tekrar koruması yüzünden aynı commit'i bilerek yeniden push etmek build başlatmıyor. Daha yeni bir commit'ten sonra dalı eski (daha önce build edilmiş) bir commit'e geri almak da yeni build açmıyor; yayında yeni sürüm kalır. Geri almak için elle build (1.7) ya da rollback (1.5).
-  - Yok sayılan teslimatlar kaydedilmiyor; aynı kimlikle sonradan eşleşecek bir teslimat gelirse (ör. arada uygulama oluşturulduysa) işlenir. İstenen davranış bu.
-  - Kaldırılıp yeniden kurulan App yeni kurulum kimliği alıyor; eski kuruluma bağlı uygulamalar yeniden oluşturulmalı (ADR-0021).
-  - `webhook_deliveries` 7 günlük temizliği Faz 3'te; o zamana kadar büyüyor (yalnızca işlenen teslimatlar).
+**Uygulama yönetimi (1.1)**
 
-### 1.3 Worker ve durum makinesi
+- Uçlar: uygulama CRUD'u ve env. Oluştururken kurulumun sahibi, repo ve dal GitHub'dan kontrol ediliyor. Repo, kurulumun kendi listesinde ID ile aranıyor; `GET /repositories/:id` her public repoyu da bulurdu (ADR-0002). Eşleşme için yalnızca `repo_id` saklanıyor, ad yalnızca gösterim için.
+- Subdomain yarışını DB'deki unique kısıt çözüyor: 5 eşzamanlı istekten tam biri 201 alıyor. Panelin kendi host'u ve rezerve adlar alınamıyor.
+- Env AES-256-GCM ile şifreleniyor: değer başına rastgele nonce, `v1:` öneki, AAD = `app_id:key`. Böylece şifreli bir değer başka bir uygulamaya ya da anahtara taşınamıyor. Değerler API'den hiç geri dönmüyor. PUT bütün listeyi alıyor; boş gelen değer eskisini koruyor.
+- Silme: koşullu güncellemeyle `active → deleting`, commit'ten sonra `cleanup-app` işi, 202. Tekrar çağırmak güvenli; API commit ile kuyruk arasında çökerse silmeyi tekrarlamak yetiyor.
+- 0.8'den kalan bir yarış gerçek çıktı: READ COMMITTED'da `DELETE … WHERE NOT EXISTS` eşzamanlı eklenen uygulamayı görmüyordu. Önce `FOR UPDATE` ile kilitleyip sonra silmek çözdü.
 
-- **Pipeline** (ADR-0004, ADR-0005): claim → clone → build → push → deploy. Her adım tek bir koşullu `UPDATE`; 0 satır dönerse build başkasınındır ve worker ona dokunmuyor. Claim `heartbeat_at`'i aynı ifadede yazıyor. `deploying → succeeded`, yeni deployment `active` ve eskisi `superseded` tek transaction'da.
-  - Heartbeat 10 saniyede bir, iptal bayrağı saniyede bir ve adım aralarında kontrol ediliyor. Zaman aşımı clone, build ve push'u birlikte kapsıyor; push'tan sonra iptal ve zaman aşımı yok sayılıyor.
-  - Reaper ve reconciler dakikada bir çalışıyor: heartbeat'i 60 saniyeden eski build `failed ("worker lost")` oluyor, 30 saniyeden eski `queued` build'in işi yeniden ekleniyor.
-  - SIGTERM'de yeni iş alınmıyor; 30 saniye sonra çalışan build'ler `failed ("worker shutdown")` oluyor. Compose `stop_grace_period` 40 saniye.
-  - İptal ya da zaman aşımında alt sürecin bütün süreç grubu öldürülüyor.
-- **Clone ve build:**
-  - Her build yalnızca o repo'ya ve `contents: read`'e kısıtlı yeni bir token alıyor; clone'dan sonra token iptal ediliyor. Token git'e `GIT_CONFIG_*` env'iyle `extraHeader` olarak veriliyor; URL'de ve argümanda yok. Yönlendirmeler kapalı.
-  - Repo adı her build'de ID'den sorgulanıyor. Commit SHA ile tek commit çekiliyor (`--depth 1`) ve `.git` siliniyor.
-  - Build kökteki düz (symlink olmayan) `Dockerfile` ile, `--no-cache` ve `liman.app-id` / `liman.build-id` label'larıyla yapılıyor. Digest push çıktısından alınıyor; push'tan sonra lokal imaj siliniyor. Saatte bir build önbelleği ve kullanılmayan Liman imajları temizleniyor.
-  - GitHub App kodu `packages/github`'a taşındı; API ve worker ortak kullanıyor.
-- **Gerçek stack'te denendi:** Liman reposunun `main` dalı için geçici bir uygulama açıldı ve build'i elle `queued` olarak eklendi. Reconciler işi kuyruğa koydu, worker gerçek token ile commit'i çekti ve kökte `Dockerfile` olmadığı için build `failed (cloning)` oldu. Token iptal edildi ve loglarda token yok. Build ve push, testte gerçek daemon ve bir registry konteyneriyle doğrulandı.
-- **İnceleme ve denetimin yakaladıkları:**
-  - Bir build'in `RUN` adımları `host.docker.internal` üzerinden host'a yayınlanmış Postgres (sabit parola) ve parolasız Redis'e ulaşabiliyordu. Artık ikisi de parolalı ve host'a yayınlanmıyor (`pnpm stack:up:host-ports` ile açılıyor). Yerel `.env`'e `POSTGRES_PASSWORD` / `REDIS_PASSWORD` eklendi.
-  - Worker'a `.env`'in tamamı geçiyordu; artık yalnızca kullandığı değişkenler geçiyor.
-  - Kapanış uzun bir prune'u bekleyip yeni iş almaya devam ediyordu; prune artık ayrı zincirde ve iptal edilebiliyor.
-  - Adım aralarındaki tek bir Redis hatası build'i düşürüyordu.
-  - Maskeleme satır kesildikten sonra yapılıyordu; artık önce maskeleniyor.
-  - Reconciler'da bir build'deki hata bütün turu kesiyordu.
-  - Bu bölümün testlerini yazarken bulunan hata: build bittikten sonra yolda olan bir heartbeat cevabı deploy sinyalini iptal edebiliyordu.
-- **Kırılgan noktalar:**
-  - `DockerDeployer` 1.5'e kadar iskelet: gerçek stack'te build'ler `failed (deploying)` ile bitiyor ve imaj registry'de kalıyor. `cleanup-app` işleri de o zamana kadar düşüyor.
-  - 1.5'te yapılacaklar (ADR-0004):
-    - `startDeploy`'a "uygulama `active`" koşulu; silinen uygulamanın build'i deploy'a ilerleyebiliyor.
-    - Advisory lock; iki eşzamanlı `finishDeploy` çakışabiliyor.
-    - Sinyal gelince deployer eski sürümü ayakta tutmalı.
-  - Build kodu Faz 2'ye kadar registry'ye (5000, push için açık olmak zorunda), Traefik `:80`'e ve bir VPS'te metadata servisine erişebiliyor. Build başına disk sınırı yok. `# syntax=` frontend'i kabul edilen risk (ADR-0006).
-  - `group_add: ["0"]` Docker Desktop içindir; Linux host'ta socket'in grubu verilmeli.
-  - Build logu DB'ye yazılmıyor, yalnızca hata mesajında maskelenmiş son satırlar var. Log 1.4'te.
-  - Windows'ta süreç grubu yok, ağaç `taskkill /T` ile öldürülüyor. Süreç grubu ve symlink testleri yalnızca Linux'ta (CI) koşuyor.
-  - Postgres parolası yalnızca volume ilk oluşturulurken uygulanıyor; değiştirmek için `ALTER USER` gerekiyor (README).
+**Webhook (1.2, ADR-0021)**
 
-### 1.4 Canlı log
+- Uç, Origin kontrolünden ve oturumdan önce bağlanıyor; tek kanıt HMAC imzası. İmza ham gövde üzerinde, biçim kontrolü ve `timingSafeEqual` ile doğrulanıyor. İmza geçmeden hiçbir şey ayrıştırılmıyor ya da yazılmıyor. Sıkıştırılmış gövde gövde okunmadan reddediliyor.
+- Push: eşleşen her `active` uygulamaya bir build açılıyor (senaryo 9). Delivery kaydı, kuyruktaki eski build'lerin iptali ve yeni build tek transaction'da. Çalışan build'lere iptal bayrağı ve kuyruğa ekleme commit'ten sonra yapılıyor.
+- Tekrar koruması: aynı uygulama ve commit için push kaynaklı bir build varsa yenisi açılmıyor. Delivery kimliği imzanın kapsamında değil; imzalı bir gövde yeni kimlikle tekrar gönderilebilirdi.
+- Kurulum olayları: `suspend`/`unsuspend` işaretleniyor. `deleted`, uygulaması olan kurulumu silmiyor, askıda gibi işaretliyor; uygulamalar çalışmaya devam ediyor.
+- Yanıt p95 19 ms (hedef 200 ms); uç yalnızca DB ve Redis'e yazıyor.
 
-- **Worker:**
-  - Her satıra build içinde artan bir `seq` veriliyor. Satırlar 250 ms'de bir ya da 100 satırda bir `build_logs`'a toplu yazılıyor, **ancak yazıldıktan sonra** `liman:build:<id>:logs` kanalına yayınlanıyor. Yazma başarısız olursa yayın da yapılmıyor (ADR-0007).
-  - Build başına 20.000 satır sınırı var. NUL karakteri temizleniyor, çünkü Postgres `text` alanı onu kabul etmiyor ve bütün batch düşüyordu.
-  - Build son durumuna geçince ve son satırlar yazılınca `end` yayınlanıyor. Log yazıcısı `runBuild`'de claim'den hemen sonra açılıyor ve `finally` içinde kapanıyor, böylece her yolda `end` gidiyor.
-- **Maskeleme:**
-  - Worker artık `LIMAN_ENCRYPTION_KEY`'i alıyor ve uygulamanın env değerlerini çözüp maskeliyor. Değerler builder'a ve git'e de veriliyor, yani uzun satır kesilmeden önce maskeleniyor.
-  - Çok satırlı bir değerin (PEM anahtarı gibi) her satırı ayrıca maskeleniyor.
-  - Webhook sırrı worker'a bilerek verilmiyor; bu Bölüm 11'den bir sapma (ADR-0007, ROADMAP'e not düşüldü).
-- **API:**
-  - Süreç başına tek Redis abone bağlantısı var ("hub"); bir build'in istemcileri tek kanal aboneliğini paylaşıyor.
-  - SSE ucunun sırası: abone ol → tablodan `Last-Event-ID`/`after_seq` sonrasını oku → bekleyen mesajları `seq` ile ayıklayarak gönder → canlı akış.
-  - 15 saniyelik heartbeat aynı zamanda bir yetişme turu: kayıp yayınları tablodan okuyor, `end` gelmeden biten build'i (API'nin iptal ettiği ya da reaper'ın düşürdüğü) bitişinden 5 sn sonra kapatıyor, oturum silindiyse akışı kesiyor.
-  - Redis yoksa tablo 2 sn'de bir okunuyor.
-  - Diğer uçlar: build listesi, detay, sayfalı log ve iptal. İptal kuyruktaki build için 200, çalışan build için bayrakla 202, `deploying` ve bitmiş build için 409 dönüyor.
-- **Panel:**
-  - Uygulama sayfasında build listesi var; `/builds/:id` sayfasında EventSource ile canlı log akıyor.
-  - Satırlar 50 ms'lik paketlerle ekleniyor. stderr kırmızı, `system` satırları farklı stilde.
-  - Otomatik kaydırma kullanıcı yukarı kaydırınca duruyor. Bağlantı göstergesi ve iptal düğmesi var.
-- **Gerçek stack'te denendi:** Traefik arkasında `curl` ile bağlanıldı. Heartbeat geldi, reconciler build'i aldı, worker'ın satırı canlı aktı ve `end` ile akış kapandı. Deneme için açılan oturum ve build sonra silindi.
-- **İnceleme ve denetimin yakaladıkları:**
-  - `build_logs`'a yazma başarısız olunca Drizzle'ın hata mesajı satırların kendisini worker loguna döküyordu. `safeError` `@liman/db`'ye taşındı; worker artık yalnızca hata kodunu logluyor (`errorFields`).
-  - Çok satırlı env değerleri hiç maskelenmiyordu. Satır sonu olmayan bir çıktı zorla bölünürken 1024 karakterden uzun bir sır bölme noktasında yarım kalıyordu.
-  - API kapanırken yoklama modundaki akışlar kapanmıyor, `server.close()` asılı kalıyordu.
-  - Env okumasındaki bir DB hatası build'i 60 sn `cloning`'de bırakıyordu.
-  - Okumayan bir istemcide canlı mesajlar sınırsız birikiyordu. Artık istemci başına en fazla 10 mesaj tutuluyor, fazlası tablodan okunuyor; 30 sn okumayan istemcinin bağlantısı kesiliyor.
-  - Hub'da UNSUBSCRIBE geç gidip yeni istemcinin aboneliğini silebiliyordu.
-  - int4 dışı `after_seq` 500 dönüyordu.
-  - Senaryo 5 dalının testi yoktu.
-  - Enes'in onayıyla eklendi: çıkışta akışın kesilmesi ve kullanıcı başına 20 akış sınırı (aşılınca 429).
-- **Testler:** 4 istemci 400 satır yazılırken farklı anlarda bağlanıyor ve her biri 1–400'ü eksiksiz ve tekrarsız alıyor; `Last-Event-ID` ile devam ediliyor (Bölüm 14). `seq` ayıklaması kapatılınca iki SSE testi kırılıyor.
-- **Kırılgan noktalar:**
-  - Worker'ın DB'ye yazamadığı satırlar kalıcı olarak kayboluyor.
-  - 5 sn'lik pay bir tahmin.
-  - Çok satırlı değerin 8 karakterden kısa satırları ayrı maskelenmiyor.
-  - Akış sınırı süreç başına; Faz 2'de birden çok API kopyası olursa toplam sınır kopya sayısıyla çarpılır.
-  - Webhook'un iptal ettiği kuyruktaki build'in açık akışı ancak heartbeat ile (15–20 sn) kapanıyor. Park alanı önerisi: commit'ten sonra `end` yayınlamak.
-  - `EventSource` 401/404/429'da yeniden denemiyor; panel yalnızca "Disconnected" gösteriyor.
+**Worker ve durum makinesi (1.3, ADR-0004, ADR-0005, ADR-0006)**
 
-### 1.5 Deploy (Docker)
+- Her geçiş tek bir koşullu `UPDATE`. 0 satır dönerse build başkasınındır ve worker ona dokunmuyor. Claim `heartbeat_at`'i aynı ifadede yazıyor.
+- Heartbeat 10 sn'de bir. Reaper ve reconciler dakikada bir çalışıyor: heartbeat'i 60 sn'den eski build `failed (worker lost)` oluyor, 30 sn'den eski `queued` build'in işi yeniden ekleniyor. İş kimliği build kimliği olduğu için tekrar eklemek zararsız.
+- İptal bayrağı saniyede bir kontrol ediliyor; iptal ya da zaman aşımında alt sürecin bütün ağacı öldürülüyor. SIGTERM'de yeni iş alınmıyor.
+- Clone: her build yalnızca o repoya ve `contents: read`'e kısıtlı yeni bir token alıyor ve clone'dan sonra iptal ediyor. Token git'e header olarak veriliyor; URL'de ve argümanda yok. Tek commit SHA ile çekiliyor.
+- Build: kökteki `Dockerfile`, `--no-cache`, Liman label'ları. İmaj digest ile kaydediliyor; deploy etiketle değil digest ile yapılıyor.
+- Build'ler host'un Docker socket'i üzerinden çalışıyor. Bu, host'ta root demek; bilinçli ve geçici bir risk (ADR-0006). Faz 2'de Buildah ile kalkıyor.
 
-- **Konteyner (ADR-0008):**
-  - Ad `liman-app-<appId>-<deploymentId>`, ağ `liman-apps`.
-  - Limitler: 256 MB (swap yok), 0.5 CPU, 256 pids.
-  - Güvenlik: privileged yok, `no-new-privileges`. Bütün yetkiler düşürülüyor; yalnızca `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETGID`, `SETUID` ve `NET_BIND_SERVICE` geri veriliyor.
-  - Log rotasyonu 10 MB × 3.
-  - Docker'a CLI değil Engine API ile gidiliyor. Env JSON gövdede taşınıyor; komut satırına ve CLI'nin ortamına girmiyor.
-  - DNS etiketi 63 karakteri geçemediği için sağlık kontrolü ve Traefik kısa bir takma ad kullanıyor: `d-<deploymentId>`.
-- **Sağlık kontrolünü worker yapıyor.** 2 sn'de bir istek, art arda 3 yanıt 200–399 aralığında olmalı, yönlendirme izlenmiyor. Konteyner önce `restart: no` ile açılıyor, sağlıklı olunca `unless-stopped` yapılıyor. Böylece erken çıkışta çıkış kodu doğru kalıyor ve son 50 satır build loguna yazılıyor (gerçek daemon testinde bulundu).
-- **Trafik geçişi:**
-  1. Traefik dosyası geçici dosyaya yazılıp `rename` ile yerine konuyor.
-  2. Worker, Traefik API'sinden yeni upstream'in yüklendiğini kontrol ediyor.
-  3. DB transaction'ı (`active`/`superseded`/`succeeded`) yapılıyor.
-  4. **Ancak bundan sonra** eski konteyner duruyor (SIGTERM, 25 sn).
+**Canlı log (1.4, ADR-0007)**
 
-  DB kaydı alınamazsa eski rota geri yazılıyor, Traefik'in onu yüklemesi bekleniyor ve ancak sonra yeni konteyner siliniyor.
-- **Kilit ve eskime:** Uygulama başına advisory lock var. `startDeploy` uygulamanın `active` olmasını şart koşuyor. Eskime kontrolü (senaryo 4) rollback ve redeploy'u da kapsıyor.
-- **API:** `GET/POST /api/apps/:id/deployments` (rollback/redeploy).
-  - Build yapılmıyor, imaj digest'iyle yeniden çalışıyor.
-  - Uygulama başına aynı anda tek istek; ikincisi 409 alıyor.
-  - Takılan istekler için: 30 sn'de iş yeniden ekleniyor, 5 dk'da (kilit boşsa) deployment `failed` oluyor.
-- **Env (ADR-0009):** Env yalnızca çalışma zamanında veriliyor; rollback env'i geri almıyor.
-  - `apps.env_changed_at` alanı eklendi (migration 0001).
-  - Env toplamı en fazla 1 MB.
-  - Saklanan bir değer başka anahtarla şifrelenmişse PUT 409 dönüyor.
-- **`cleanup-app`:** Önce konteynerler ve rota, en son uygulama satırı siliniyor. Açılışta reconcile, DB'deki aktif deployment'lar ile çalışanları eşitliyor.
-- **Traefik:**
-  - `api.insecure` kaldırıldı. API yalnızca `liman-internal`'ın üst yarısından (`10.89.0.128/25`) erişilebilir; worker oraya `traefik-internal` takma adıyla gidiyor.
-  - `:8080` host'ta yayınlanmıyor.
-  - Rota dosyaları `traefik-dynamic` volume'unda.
-  - Benzer adlı başlıklar atılıyor (`aliasHeadersStrategy: delete`).
-- **Panel:**
-  - Deploy geçmişi.
-  - "Roll back to this version" düğmesi: onaylı, her build için bir kez, canlı build'de çıkmıyor.
-  - Env değişince "Redeploy" uyarısı; env kaydedilince uyarı hemen çıkıyor.
-  - Clickjacking başlıkları (`X-Frame-Options: DENY`, `frame-ancestors 'none'`) zaten vardı, doğrulandı.
-- **Gerçek stack'te denendi (2026-12-02):** Smee üzerinden gerçek push'larla, `liman-sample-app` ile.
-  - Push → yayında: ~10 sn.
-  - `/healthz` 500 dönen commit → build `failed (deploying)`. Deploy boyunca 50 isteğin 50'si de eski sürümden 200 aldı.
-  - Panelden rollback: 6 sn.
-  - Env değişikliği → panelden Redeploy: 8 sn.
-  - `cleanup-app`: takılı kalmış 3 uygulama silindi.
-  - Env değeri loglarda geçmiyor. Uygulama konteynerinde root bile `NET_RAW`'ı alamıyor.
-- **Gerçek stack'in, incelemenin ve denetimin yakaladıkları:**
-  - **Kritik (güvenlik denetimi, canlı yeniden üretildi):** İmajdaki `traefik.*` label'larını Traefik'in Docker provider'ı rota olarak alıyordu. Bir imaj `:80`'de panelin host'unu ele geçirebilir ya da Traefik API'sini açabilirdi. Düzeltme iki katmanlı: worker `traefik.enable=false` koyuyor, provider'ın kısıtı ise `liman.app-id` taşıyan konteynerleri dışarıda bırakıyor. Katmanlar ayrı ayrı da denendi.
-  - Worker iki ağda olduğu için `traefik` adı `liman-apps` adresine çözülüyordu. Traefik API'si 403 döndüğü için her deploy düşecekti; çözüm `traefik-internal` takma adı.
-  - `NET_RAW` açıktı ve `liman-apps`'te ARP sahteciliği mümkündü; yetkiler düşürüldü. Allow list ağ geçidini de kapsıyordu.
-  - Geri almada 502 penceresi vardı. Belirsiz bir commit'te yanlış geri alma yapılabiliyordu. Kilit bağlantısı koptuğunda deploy kilitsiz devam ediyordu.
-  - `finishRequestedDeployment` koşullu UPDATE kalıbına çevrildi.
-  - Env PUT, anahtar değişmişse 500 dönüyordu.
-  - Konteyner baştan `unless-stopped` açılınca erken çıkış yakalanamıyordu.
-  - Bir teşhis dersi: yurt ağında `apk` indeksinin bozuk gelmesi araya giren bir proxy'den değil, yavaş indirmenin yarıda kesilmesinden kaynaklanıyordu.
-- **Testler:**
-  - Gerçek daemon testi `docker.test.ts` (CI/Linux).
-  - Rota yazma, bekleme ve geri yükleme.
-  - Sağlık kontrolü.
-  - Rollback ve redeploy.
-  - Geri alma yolları: reaper yarışı, commit'ten önce ya da sonra kopan bağlantı, kopan kilit.
-  - Build deploy'unu bekleyen rollback (senaryo 3 + 4).
-  - Yetki ve label ayarları.
-  - Panel geçmişi, rollback ve redeploy uyarısı.
-  - Yeni testlerin bir kısmı kodu bilerek bozarak denendi.
-- **Kırılgan noktalar:**
-  - Registry (`host.docker.internal:5000`) ve VPS'te metadata servisi uygulamalara açık (ADR-0006); kapanışı Faz 2'de NetworkPolicy ile.
-  - Uygulama diskine sınır yok.
-  - Env değerleri host diskinde düz metin (`config.v2.json`).
-  - Rota yüklemesi Traefik API'sine bağlı. API erişilemezse deploy düşüyor ve eski sürüm kalıyor.
-  - Hiçbir Liman label'ı taşımayan ama kendini `liman` projesinden gösteren bir konteyner rota alabilir. Bunu yalnızca socket'e erişen biri başlatabilir.
-  - Panel aktif deployment'ı yüklü sayfalarda arıyor. Aktif olandan sonra 20'den fazla başarısız deployment birikirse uyarı görünmeyebilir.
-  - Env değeri aynı olsa bile PUT `env_changed_at`'i ilerletiyor; sonucu fazladan bir uyarı.
-  - Türkçe klavyede Shift+i `İ` üretiyor ve anahtar (doğru olarak) reddediliyor, ama hata mesajı sorunlu karakteri göstermiyor.
-  - Linux host'ta `group_add` socket'in grubuna göre ayarlanmalı.
-- **Park alanı önerileri (Enes'in onayını bekliyor):**
-  - `liman-apps`'ten 169.254.169.254'ü `DOCKER-USER` kuralıyla kesmek (VPS öncesi).
-  - Env hata mesajında geçersiz karakteri göstermek.
-  - `.env` yapıştırıp toplu içe aktarma.
+- Worker her satıra build içinde artan bir `seq` veriyor. Satırlar önce `build_logs`'a yazılıyor, **ancak sonra** Redis'e yayınlanıyor. Yazılamayan satır yayınlanmıyor.
+- SSE ucunun sırası: abone ol → tablodan `Last-Event-ID` sonrasını oku → bekleyenleri `seq` ile ayıklayarak gönder → canlı akış. Bu sıra boşluk ve tekrar bırakmıyor; testte 4 istemci farklı anlarda bağlanıp 1–400 arası satırların hepsini eksiksiz ve tekrarsız aldı.
+- Maskeleme satır kesilmeden önce yapılıyor; çok satırlı değerlerin her satırı ayrıca maskeleniyor.
+- WebSocket elendi: akış tek yönlü, SSE yeniden bağlanmayı ve `Last-Event-ID`'yi tarayıcıda hazır veriyor.
 
-### 1.6 Testler, ölçüm, demo
+**Deploy (1.5, ADR-0008, ADR-0009)**
 
-- **Bölüm 14 senaryo denetimi:** Zorunlu birim ve entegrasyon senaryolarının hepsinin testi 1.1–1.5'te yazılmıştı; eksik çıkmadı, yeni test eklenmedi. Nerede olduklarını aşağıdaki tablo gösteriyor.
+- Konteyner `liman-apps` ağında açılıyor: 256 MB bellek, 0.5 CPU, 256 pids, privileged yok, `no-new-privileges`, yetkilerin çoğu düşürülmüş.
+- Sağlık kontrolünü worker yapıyor: 2 sn'de bir istek, 60 sn içinde art arda 3 başarılı yanıt. Konteyner erken çıkarsa beklenmiyor; çıkış kodu ve son 50 satır build loguna yazılıyor.
+- Trafik geçişi: Traefik dosyası atomik yazılıyor → worker Traefik API'sinden yeni rotanın yüklendiğini görüyor → DB transaction'ı → **ancak sonra** eski konteyner duruyor. DB kaydı alınamazsa eski rota geri yazılıyor.
+- Uygulama başına Postgres advisory lock ve eskime kontrolü (senaryo 4).
+- Rollback ve redeploy build yapmıyor, imajı digest'iyle yeniden çalıştırıyor. Env yalnızca çalışma zamanında veriliyor, bu yüzden rollback env'i geri almıyor (ADR-0009).
+- `cleanup-app` konteynerleri, rotayı ve en son uygulama satırını siliyor. Worker açılışta DB'deki aktif deployment'larla çalışan konteynerleri eşitliyor.
 
-  | Senaryo | Test |
-  |---|---|
-  | Subdomain geçerli/geçersiz/rezerve | `packages/shared/src/subdomain.test.ts` |
-  | HMAC: doğru, yanlış, eksik başlık, farklı uzunluk | `apps/api/src/webhooks/signature.test.ts` |
-  | Şifreleme: gidiş-dönüş, AAD, sürüm öneki | `packages/db/src/crypto.test.ts` |
-  | Log: `\r`, uzun satır, maskeleme | `apps/worker/src/logs/lines.test.ts`, `writer.test.ts` |
-  | Geçersiz imza → 401, kayıt yok; yanlış dal → 202; aynı delivery → tek build | `apps/api/src/webhooks/webhook.test.ts` |
-  | Mutlu yol, tek aktif deployment | `apps/worker/src/pipeline/run-build.test.ts` ("happy path") |
-  | Senaryo 1, 2, 3, 4 | `webhook.test.ts`, `run-build.test.ts`, `jobs.test.ts`, `transitions.test.ts` |
-  | Zaman aşımı → `failed` | `run-build.test.ts` ("fails with 'timeout'") |
-  | Sağlık kontrolü başarısız → eski deployment aktif | `run-build.test.ts`, `run-deployment.test.ts`, `deployers/docker.test.ts` |
-  | Worker kaybı → reaper; kuyruğa eklenmemiş build → reconciler | `apps/worker/src/jobs/jobs.test.ts` |
-  | SSE: boşluk/çift yok, `Last-Event-ID` | `apps/api/src/routes/builds.test.ts` |
-  | Origin hatalı POST → 403 | `apps/api/src/routes/apps.test.ts`, `auth.test.ts` |
+**Testler, ölçüm (1.6)**
 
-- **`liman-sample-app` senaryoları etiket:** `good`, `good-next`, `bad-health`, `bad-build` ve `crash` main'in dışında birer commit. Etiket seçildi, çünkü SHA'sı değişmiyor; e2e ve demo her seferinde aynı commit'i kullanıyor. Worker SHA'yı doğrudan çektiği için commit'in main'de olması gerekmiyor; bir etiketten erişilebilmesi yetiyor. `good-next`, güncellemeyi ölçmek için ikinci sağlam sürüm.
-- **e2e betiği (`scripts/e2e`, `pnpm e2e`):**
-  - Gerçek push yerine **imzalı sahte webhook** gönderiyor. Clone, build, registry, konteyner ve Traefik gerçek.
-  - API'yi panelin kullandığı gibi kullanıyor: `liman_session` çerezi ve her yazmada panelin `Origin`'i. Yanıtlar `@liman/shared` şemalarıyla doğrulanıyor.
-  - **Neden her çalışmada yeni uygulama?** Tekrar koruması (1.2) aynı uygulamada aynı commit'i push'tan bir kez build ediyor. Sabit etiketlerle ikinci çalışma hiç build açmazdı. Elenenler: DB'den build'leri silmek (ürünün korumasını arkadan dolanmak olurdu) ve her seferinde sample repoya yeni commit push etmek (başka repoya otomatik push).
-  - **Neden ayrı dal (`e2e`)?** Senaryo 9: aynı repo ve daldaki her uygulama push'u build ediyor. `main`'e bağlı gerçek bir uygulama da bozuk senaryo commit'lerini build ederdi. Betik, aynı dalda `e2e-` önekli olmayan bir uygulama görürse çalışmayı reddediyor.
-  - Node, Windows'ta `*.localhost`'u çözemiyor (`ENOTFOUND`). Tarayıcılar bunu kendileri çözüyor. Betik `node:http`'ye özel bir `lookup` veriyor; `Host` başlığı doğru kalıyor.
-  - Başarısız deploy denenirken uygulamaya 250 ms'de bir istek atılıyor; eski sürümün hepsine cevap vermesi şart.
-- **Canlı sonuçlar (2026-12-02, incelemeden sonraki koşu):**
-  - `pnpm e2e` 122 sn'de geçti.
-    - `good-next`, `good`'un yerine geçerken 43 isteğin 43'ü cevap aldı (40'ı eskiden, 3'ü yeniden).
-    - `bad-health` ve `crash` reddedilirken 269 isteğin hepsine eski sürüm cevap verdi; ikisinin deployment satırı da `failed`.
-    - `bad-build` için deployment açılmadı.
-    - Rollback'ten sonra tek aktif deployment rollback'in kendisi, `good-next` ise `superseded`.
-    - Art arda iki push'ta ilk build `cancelled` oldu ve hiç deployment almadı.
-  - `pnpm e2e --measure` (10 tur, 281 sn):
-    - İlk deploy ortancası **12.8 sn** (10.8–15.2).
-    - Güncelleme ortancası **11.2 sn** (10.7–15.3).
-    - Push'tan yayına ortanca **11.2 sn** (10.6–15.1).
-    - Aralıklar iç içe; ilk deploy'un neden biraz daha yavaş olduğu ölçülmedi.
-    - İlk koşudaki "sağlık kontrolü yüzünden iki küme" açıklaması incelemede yanlış çıktı ve kaldırıldı.
-  - Webhook yanıtı p95 **19 ms** (1.2'deki entegrasyon testi, 50 push).
-  - Worker build ortasında `docker kill` ile öldürüldü ve yeniden başlatıldı. Build 67 sn sonra `failed (building): worker lost` oldu (heartbeat 60 sn + reaper'ın dakikalık turu).
-- **İnceleme ve denetimin yakaladıkları (düzeltildi):**
-  - README "kesinti yok" diyordu ama istekler yalnızca bozuk sürüm denenirken sayılıyordu. Artık gerçek geçiş sırasında da sayılıyor.
-  - Rollback ve bozuk deploy'larda deployment satırları doğrulanmıyordu.
-  - Webhook'un `builds: 0` yanıtı (tekrar koruması) beş dakikalık bir zaman aşımı olarak görünürdü; artık hemen hata.
-  - Tek bir 5xx ya da kopan bağlantı bütün koşuyu bitiriyordu; artık bekleme sürüyor.
-  - Betiğin build bekleme süresi worker'ınkinden kısaydı (5 dk < 600 sn + 60 sn).
-  - **Güvenlik:**
-    - `LIMAN_PUBLIC_URL` localhost değilse `https` zorunlu; çerez düz metin gitmesin.
-    - `.env` artık `process.env`'e yüklenmiyor.
-    - `git ls-remote` yalnızca PATH ve HOME gibi değişkenlerle, istem kapalı ve 30 sn zaman aşımıyla çalışıyor.
-    - README ve `.env.example` çerezin nasıl korunacağını anlatıyor.
-- **Ölçümün sınırı:** Push'tan yayına süresi webhook'un gönderildiği andan başlıyor; GitHub ve smee gecikmesi dahil değil. 1.5'teki gerçek push denemesi ~10 sn'ydi, yani fark küçük. Ölçümler Windows + Docker Desktop'ta, temel imaj önceden çekilmişken yapıldı; VPS'te Faz 4'te yeniden ölçülecek.
-- **Demo videosu ve ekran görüntüleri:** Enes'in kararıyla (2026-12-02) yapılmıyor. README'deki yer tutucu kaldırıldı. Projeyi anlatan kanıt e2e çıktısı ve ölçümler.
-- **Elle build eksikti:** ROADMAP §10'daki `POST /api/apps/:id/builds` hiçbir alt bölümün kutucuğunda yoktu. Yeni uygulama ancak ilk push'ta deploy oluyordu, geçici bir hatayla düşen build de aynı commit için yeniden denenemiyordu. 1.7'de yazıldı.
-- **Kırılgan noktalar:**
-  - e2e CI'da çalışmıyor; gerçek stack, GitHub App ve oturum çerezi istiyor. Kırılırsa ancak elle çalıştırınca fark edilir.
-  - Oturum çerezi `.env`'de düz metin duruyor (git'e girmiyor). Çıkış yapınca geçersiz oluyor.
-  - Silinen e2e uygulamalarının imajları registry'de birikiyor; temizliği Faz 3'te.
+- Bölüm 14'teki zorunlu senaryoların hepsinin testi 1.1–1.5'te yazılmıştı.
+- `liman-sample-app` senaryoları etiketlerle tutuluyor (`good`, `good-next`, `bad-health`, `bad-build`, `crash`); SHA'ları değişmiyor.
+- `pnpm e2e` imzalı sahte webhook gönderiyor; clone, build, registry, konteyner ve Traefik gerçek. Her koşuda yeni bir uygulama açıyor, çünkü tekrar koruması aynı commit'i ikinci kez build etmiyor. Gerçek uygulamaları etkilememek için ayrı `e2e` dalı kullanıyor.
+- Ölçümler: ilk deploy ortancası 12,8 sn, güncelleme 11,2 sn, push'tan yayına 11,2 sn. Sürüm geçişlerinde ve bozuk sürüm denemelerinde gelen isteklerin hepsine cevap verildi. Worker `docker kill` ile öldürülünce build 67 sn sonra `failed (worker lost)` oldu.
+- Demo videosu ve ekran görüntüleri Enes'in kararıyla yapılmadı (2026-12-02).
 
-### 1.7 Elle build
+**Elle build (1.7)**
 
-- 1.6'dan sonra eklendi (Enes'in onayıyla). §10'daki uç hiçbir alt bölümün kutucuğunda yoktu. Bu yüzden Application-Tracking-System eklendiğinde push gelene kadar 404 verdi.
-- `POST /api/apps/:id/builds` (`routes/manual-build.ts`) şu sırayla çalışıyor:
-  - Oturum, Origin ve sahiplik kontrolü yapılıyor. Uygulama `deleting` ise 409, kurulum askıda ya da kaldırılmışsa 409 dönüyor.
-  - Hız sınırına bakılıyor. 429 dönerse GitHub'a hiç gidilmiyor.
-  - GitHub'a önce repo ID'siyle soruluyor. Kayıtlı ad yalnızca gösterim için; repo yeniden adlandırılırsa o ad başka bir repoya ait olabilir. Repo kurulumdan çıkmışsa 409 dönüyor.
-  - Sonra dalın başı alınıyor. Dal yoksa ya da yeniden adlandırılmışsa 409, GitHub hata verirse 502 dönüyor.
-  - Son olarak tek transaction'da uygulama satırı kilitleniyor ve `manual` build ekleniyor. Yanıt 202 ve build'in kendisi.
-- **Ortak kod:** kuyruktaki build'leri iptal etme, çalışan build'leri toplama, yeni build ekleme ve commit sonrası bayrak ile kuyruk adımları `builds/enqueue.ts`'e taşındı. Push da elle build de aynı iki fonksiyonu çağırıyor, yani §8'deki senaryo 1–3 iki yolda da aynı. Webhook testleri değişmeden geçti.
-- **Tekrar koruması:** yalnızca `trigger = 'push'` build'lere bakıyor. Elle build aynı commit'i bilerek yeniden build edebiliyor; zaten amaç bu.
-- **Hız sınırı:** sayaç `hitRateLimit`'e ayrıldı. Giriş limiti hâlâ IP'ye göre middleware olarak çalışıyor. Elle build'de anahtar `app.id` ve sayım sahiplik kontrolünden sonra yapılıyor; böylece başkası senin uygulamanın penceresini harcayamıyor.
-  - Onaylanan plan `rateLimit`'e `key(req)` seçeneği eklemekti. Ancak anahtar sahiplik kontrolünden sonra belli oluyor, bu kontrol de DB'ye bakıyor. Bu yüzden middleware yerine fonksiyon olarak çağrılıyor.
-  - GitHub hata verse de pencere harcanmış oluyor. Bu bilerek böyle bırakıldı: art arda tıklamalar GitHub'a gitmiyor.
-- **GitHub:** `getBranch` artık başındaki commit'in mesajını ve yazarını da döndürüyor (`BranchHead`). Yazar, commit bir GitHub hesabına bağlıysa login, değilse git'teki ad. Mesaj push'taki gibi 2000 karakterde kesiliyor.
-- **Panel:** Builds bölümünde "Build now" düğmesi var ve yeni build'in sayfasına gidiyor. 409'da API'nin mesajı, 429 ve 502'de kendi açıklaması gösteriliyor. Uygulama `deleting` iken düğme kapalı.
-- **Testler:**
-  - Entegrasyon testleri (18): gerçek Postgres ve Redis ile çalışıyor; GitHub sahte, kuyruk kaydedici.
-  - Panel testleri (5).
-  - e2e'de yeni "manual" akışı: push olmadan yayına çıkıyor, 10 sn içinde ikinci istek 429 alıyor, aynı commit yeniden build edilip tek aktif deployment oluyor. Gerçek stack'te bütün e2e 164 sn'de geçti.
-- **İnceleme ve denetimin yakaladıkları (düzeltildi):**
-  - **Dal değişikliğiyle yarış:** GitHub çağrıları sürerken dal PATCH ile değişirse eski dalın commit'i build edilip yeni dalın push build'ini iptal edebiliyordu. Artık kilit altında dal ve repo yeniden kontrol ediliyor; değiştiyse 409 dönüyor.
-  - **Kurulum askıya alınırsa:** kurulum da artık kilit altında yeniden kontrol ediliyor (`FOR KEY SHARE`, uygulama oluştururken olduğu gibi).
-  - **Testsiz kontroller:** transaction içindeki `deleting`, dal ve askı kontrollerini hiçbir test çalıştırmıyordu. Testlere GitHub çağrısı sırasında değişiklik yapan bir kanca eklendi.
-  - **SHA biçimi:** GitHub'dan gelen SHA artık push'taki gibi 40 hex karakter olarak doğrulanıyor. Worker zaten kontrol ediyordu, ama iki yol aynı davransın.
-  - **Yazar adı:** 255 karakterde kesiliyor; ortak fonksiyonda olduğu için push için de geçerli.
-  - **502 mesajı:** 502'de de pencere harcanıyor. Panel "birkaç saniye bekleyip tekrar dene" diyor.
-  - e2e'de yanlış fonksiyonun üstünde kalan bir yorum düzeltildi.
-- **Kırılgan noktalar:**
-  - Hız sınırı uygulama başına; kullanıcı başına bir sınır yok. Her istek en fazla 10 sayfa repo listesi ve 1 dal sorgusu yapıyor. Aynı kurulumdaki birçok uygulamaya paralel istek atan biri, kurulumun saatlik 5000'lik GitHub kotasını tüketebilir ve kota bitince push build'leri de etkilenir. Kullanıcılar izin listesiyle sınırlı olduğu için etkisi düşük. Park alanındaki "GitHub'a giden uçlarda kullanıcı başına hız sınırı" maddesine bağlı.
-  - Elle build dalın o anki başını build ediyor. Push webhook'u gecikmişse aynı commit hem elle hem push ile build edilebilir. Zararsız: ikincisi birincinin kuyruktaki hâlini iptal ediyor ya da ona bayrak yazıyor.
+- §10'da tanımlı olan `POST /api/apps/:id/builds` hiçbir alt bölümün kutucuğunda yoktu; 1.6'dan sonra eklendi. Yeni uygulama ilk push'u beklemeden yayına çıkabiliyor, geçici bir hatayla düşen build aynı commit için yeniden denenebiliyor.
+- Kuyruk ve iptal mantığı push ile ortak modüle (`builds/enqueue.ts`) taşındı; iki yol aynı kuralları izliyor.
+- Uygulama başına 10 sn'de 1 istek, sahiplik kontrolünden sonra sayılıyor. GitHub çağrıları sürerken dal, repo ya da kurulum değişirse kilit altındaki ikinci kontrol 409 dönüyor.
+
+**İncelemelerin yakaladıkları.** Fazın en değerli kısmı yine bu oldu. Her alt bölüm PR'dan önce reviewer ve güvenlik denetiminden geçti, bulguların çoğu canlı ortamda ya da bir testle yeniden üretildi:
+
+- **Kritik:** İmajdaki `traefik.*` label'larını Traefik'in Docker provider'ı rota olarak alıyordu; bir kullanıcı imajı panelin host'unu ele geçirebilirdi. İki katmanlı düzeltme: worker `traefik.enable=false` koyuyor, provider da Liman konteynerlerini dışarıda bırakıyor.
+- Build'in `RUN` adımları host'a yayınlanmış Postgres ve Redis'e ulaşabiliyordu; ikisi de parolalı ve yayınsız yapıldı.
+- `NET_RAW` açıktı ve uygulamalar ağda ARP sahteciliği yapabilirdi.
+- Maskeleme satır kesildikten sonra yapılıyordu; uzun bir sır yarım kalıyordu.
+- Geri almada 502 penceresi, kilit bağlantısı koptuğunda kilitsiz devam eden deploy, build bittikten sonra gelen heartbeat'in deploy'u iptal etmesi.
+- Elle build'de dal değişikliğiyle yarış.
+
+### Kırılgan noktalar (Faz 2'ye devredenler)
+
+**Güvenlik (Faz 2'nin asıl işi)**
+
+- Uygulamalar aynı Docker ağında ve birbirine erişebiliyor. Registry (`:5000`) ve VPS'teki metadata servisi de onlara açık. Kapanışı NetworkPolicy ile.
+- Build host'un Docker socket'iyle çalışıyor (ADR-0006). `# syntax=` frontend'i kabul edilen risk. Build ve uygulama başına disk sınırı yok.
+- Env değerleri host diskinde konteyner yapılandırmasında düz metin duruyor.
+- Clickjacking başlıkları yalnızca Traefik'te; K8s'te Middleware kaynağı olarak yeniden yazılmalı.
+- Kullanıcı başına GitHub hız sınırı yok; elle build aynı kurulumun saatlik GitHub kotasını tüketebilir (Enes: şimdilik gerek yok).
+
+**Veri ve akış**
+
+- Worker'ın DB'ye yazamadığı log satırları kalıcı kayboluyor. Akış sınırı API süreci başına; birden çok kopyada çarpılıyor.
+- Tekrar koruması yüzünden aynı commit'i yeniden push etmek ya da dalı eski bir commit'e geri almak build açmıyor; yol elle build ya da rollback.
+- GitHub'ın "Redeliver"ı aynı delivery kimliğini kullanıyor ve `duplicate` alıyor.
+- Kaldırılıp yeniden kurulan App yeni kurulum kimliği alıyor; eski kuruluma bağlı uygulamalar yeniden oluşturulmalı.
+- `webhook_deliveries` ve registry'deki imajlar birikiyor; temizlik Faz 3'te.
+- Rota yüklemesi Traefik API'sine bağlı; API erişilemezse deploy düşüyor ve eski sürüm kalıyor.
+
+**Geliştirme ortamı**
+
+- e2e CI'da çalışmıyor; gerçek stack, GitHub App ve oturum çerezi istiyor. Oturum çerezi `.env`'de düz metin.
+- smee gövdeyi yeniden JSON'a çeviriyor; kaçışlı bir karakter lokalde 401'e yol açabilir.
+- `group_add: ["0"]` Docker Desktop içindir; Linux host'ta socket'in grubu verilmeli. Süreç grubu ve symlink testleri yalnızca Linux'ta (CI) koşuyor.
+- Ölçümler Windows + Docker Desktop'ta yapıldı; VPS'te Faz 4'te yeniden ölçülecek.
+
+**Faz 2'ye köprü.** Worker'ın açılışta yaptığı reconcile (DB'deki istenen durum ile çalışan konteynerleri eşitlemek), Kubernetes controller'larının yaptığı işin elle yazılmış hâli. `Builder`/`Deployer` arayüzleri de K8s implementasyonları için ayrıldı (ADR-0010 Faz 2'de yazılacak).
+
+### Kontrol soruları
+
+**Build neden HTTP isteğinin içinde değil de kuyrukta yapılıyor?**
+Bir build dakikalar sürebilir; GitHub ise webhook'a 10 saniye içinde cevap bekler, gelmezse teslimatı başarısız sayar. İstek içinde build etmek API'yi de bağlar: süreç çökerse build yarım kalır ve kimse fark etmez. Bu yüzden API yalnızca "ne yapılacak"ı DB'ye yazıp kuyruğa ekliyor (19 ms), işi ayrı bir worker yapıyor. Worker'ın eşzamanlılığı sınırlı, çökerse reaper fark ediyor, API de build'lerden etkilenmeden cevap vermeye devam ediyor.
+
+**Webhook imzası doğrulanmazsa saldırgan ne yapabilir? Neden sabit zamanlı karşılaştırma?**
+Uç internete açık. İmza olmasa herkes sahte bir push gönderip istediği uygulamada build tetikleyebilir, istediği commit'i yayına aldırmaya çalışabilir ya da sunucuyu build'lerle boğabilir. Sabit zamanlı karşılaştırma, ilk farklı baytta erken dönen `===`'in süre farkından imzanın bayt bayt tahmin edilmesini engeller. `timingSafeEqual` uzunlukları farklıysa hata verdiği için önce uzunluk kontrol ediliyor.
+
+**İmza neden ham gövde üzerinde doğrulanmalı?**
+GitHub HMAC'i gönderdiği baytların üzerinde hesaplıyor. Gövdeyi JSON'a çevirip yeniden yazarsak boşluklar, anahtar sırası ve kaçış karakterleri değişebilir; doğru bir imza tutmaz. Daha kötüsü, ayrıştırılmış nesneyi doğrulamak saldırganın kontrolündeki veriyi imzadan önce işlemek olur. Bu yüzden uç `express.raw` ile baytları alıyor, önce imzayı doğruluyor, ancak sonra ayrıştırıyor.
+
+**Aynı repoya art arda iki push gelirse ne oluyor? 1, 2, 3 ve 4 numaralı senaryoları anlat.**
+- **1 (A kuyruktayken B):** API tek transaction'da A'yı `cancelled` yapıp B'yi ekliyor. Worker A'nın işini alınca claim 0 satır dönüyor ve işi atlıyor.
+- **2 (A build ediliyorken B):** A artık kuyrukta olmadığı için iptal güncellemesi 0 satır dönüyor. API Redis'e A için iptal bayrağı yazıyor; worker en geç 1 sn içinde alt süreci öldürüp A'yı `cancelled` yapıyor.
+- **3 (A deploy ediliyorken B):** A iptal edilmiyor, çünkü trafik geçişinin yarısında durmak yarım bir durum bırakır. B deploy aşamasına gelince uygulama kilidini bekliyor.
+- **4 (B, A'dan önce bitip yayına çıkıyor):** A deploy aşamasına gelince eskime kontrolü yapılıyor. Aktif deployment'ın build'i A'dan yeni olduğu için A deploy edilmiyor, eski kod yeninin üstüne yazılmıyor.
+
+**Koşullu güncelleme yarışları nasıl çözüyor? Kilit kullanmadan neden yetiyor?**
+Her geçiş `UPDATE … SET status = yeni WHERE id = ? AND status = beklenen` biçiminde. Postgres aynı satıra iki güncellemeyi sıraya koyar; ikincisi satırı yeniden okur, durum artık beklenen değilse 0 satır günceller. Etkilenen satır sayısı kazananı söylüyor: 1 ise geçiş senin, 0 ise başkası önce davrandı. Kilidi tutup bırakmak, bırakmayı unutmak ya da kilit tutan sürecin çökmesi gibi sorunlar yok. Tek istisna deploy aşaması: orada DB dışında da iş yapılıyor (konteyner, Traefik), bu yüzden uygulama başına advisory lock kullanılıyor. Bağlantı koparsa o kilit kendiliğinden düşüyor.
+
+**Worker build ortasında çökerse ne olur, kim fark eder?**
+Heartbeat durur. Reaper dakikada bir çalışıyor ve heartbeat'i 60 sn'den eski aktif build'leri `failed (worker lost)` yapıyor. Denemede bu 67 sn sürdü. BullMQ işi yeniden verirse claim 0 satır döndüğü için ikinci bir build başlamıyor. Deploy aşamasındaysa eski sürüm çalışmaya devam ediyor, çünkü eski konteyner yalnızca yeni sürüm kayda geçtikten sonra durduruluyor.
+
+**API kuyruğa eklemeden çökerse build neden sonsuza kadar `queued` kalmaz?**
+Build önce DB'ye yazılıyor, kuyruğa ekleme commit'ten sonra geliyor. Arada çökme olursa DB'de `queued` bir build kalıyor ama işi yok. Reconciler dakikada bir 30 sn'den eski `queued` build'leri buluyor ve işlerini yeniden ekliyor. İş kimliği build kimliğine eşit olduğu için iş zaten varsa ekleme bir şey yapmıyor. Gerçeğin kaynağı Redis değil Postgres.
+
+**Log akışında neden SSE? Bir satırın kaybolmadığını nasıl garanti ediyoruz?**
+Akış tek yönlü, sunucudan tarayıcıya. SSE düz HTTP; tarayıcı kopunca kendisi yeniden bağlanıyor ve son aldığı `id`'yi `Last-Event-ID` ile gönderiyor. WebSocket'in çift yönlülüğüne ihtiyaç yok. Garanti sıralamadan geliyor: worker satırı önce DB'ye yazıp sonra yayınlıyor; API önce kanala abone oluyor, sonra tablodan eksikleri okuyor, sonra bekleyen canlı mesajları `seq` ile ayıklayıp gönderiyor. Abonelik okumadan önce olduğu için aradaki satır kaçmıyor, `seq` ayıklaması da çiftleri atıyor. Heartbeat turu ayrıca tablodan yetişiyor.
+
+**Yeni sürüm sağlık kontrolünden geçmezse ne oluyor? Trafik tam olarak hangi anda yeni konteynere geçiyor?**
+Geçmezse yeni konteyner siliniyor; deployment ve build `failed (deploying)` oluyor. Trafik hiç değişmediği için eski sürüm cevap vermeye devam ediyor (e2e'de 243/243 istek). Trafik, sağlık kontrolü art arda 3 kez geçtikten sonra Traefik dosyası atomik olarak yeniden yazıldığında ve Traefik bu rotayı yüklediğinde geçiyor. Worker bunu Traefik API'sinden doğruluyor. Sonra DB kaydı yapılıyor ve eski konteyner ancak ondan sonra SIGTERM alıyor. Yani bir an ikisi birden çalışıyor ve istekler boşa düşmüyor.
+
+**Neden etiket değil digest ile deploy ediyoruz?**
+Etiket değişebilir bir işaretçi: aynı `:sha` etiketi yeniden push edilip başka bir imajı gösterebilir. Digest imajın içeriğinin hash'i; değişmez. Rollback "o gün yayında olan imaj"ı tam olarak geri getiriyor, registry'de etiketle oynansa bile deploy edilen bayt aynı kalıyor. Hangi build'in hangi imajı ürettiği de kayıtta kesin olarak duruyor.
 
 ## Faz 0 — İskelet · `v0.1.0`
 

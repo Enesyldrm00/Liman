@@ -555,68 +555,68 @@ Her alt bölüm bir dal ve bir PR'dır (Bölüm 16). Her fazın sonunda: ROADMAP
 > Bu fazın sonunda **gösterilebilir bir ürün** olmalı. Faz 1 bitmeden Kubernetes'e geçilmez.
 
 **1.1 Uygulama yönetimi**
-- [ ] Uygulama CRUD
-- [ ] Subdomain kuralları: 1–40 karakter, küçük harf, rakam ve tire; tireyle başlamaz/bitmez; `xn--` ile başlamaz. Rezerve adlar: `api`, `www`, `admin`, `liman`, `grafana`, `registry`, `traefik`
-- [ ] Repo, kullanıcının kurulumuna açık repolardan seçilir; `repo_id` saklanır
-- [ ] Env: şifreli kayıt, maskeli okuma, PUT semantiği, kurallar (Bölüm 7)
-- [ ] Silme: durum `deleting` olur, `cleanup-app` işi kuyruğa girer, 202 döner
-- [ ] Panel: uygulama listesi, yeni uygulama sihirbazı, env sekmesi
+- [x] Uygulama CRUD
+- [x] Subdomain kuralları: 1–40 karakter, küçük harf, rakam ve tire; tireyle başlamaz/bitmez; `xn--` ile başlamaz. Rezerve adlar: `api`, `www`, `admin`, `liman`, `grafana`, `registry`, `traefik`
+- [x] Repo, kullanıcının kurulumuna açık repolardan seçilir; `repo_id` saklanır
+- [x] Env: şifreli kayıt, maskeli okuma, PUT semantiği, kurallar (Bölüm 7)
+- [x] Silme: durum `deleting` olur, `cleanup-app` işi kuyruğa girer, 202 döner
+- [x] Panel: uygulama listesi, yeni uygulama sihirbazı, env sekmesi
 
 **1.2 Webhook**
-- [ ] Webhook rotasında **ham gövde** alınır. İmza (HMAC-SHA256, `X-Hub-Signature-256`) ham gövde üzerinde, uzunluk kontrolü + sabit zamanlı karşılaştırma ile doğrulanır. Geçersizse 401
-- [ ] Bu rotaya özel gövde boyutu limiti (GitHub en fazla 25 MB gönderir)
-- [ ] Olay yönlendirme: `ping` → 200; `push`; `installation` (created/deleted/suspend/unsuspend); `installation_repositories`; diğerleri 202 ile yok sayılır
-- [ ] `push` filtresi: dal silme push'ları yok sayılır; ref, repo_id ve installation eşleşmesine bakılır; eşleşen her uygulama için bir build oluşur
-- [ ] Delivery kaydı, build ekleme ve kuyruktaki eski build'lerin iptali **tek transaction**'da yapılır; aktif build'ler için iptal bayrağı ve kuyruğa ekleme commit'ten sonra
-- [ ] Yanıt 200 ms'nin altında (testte p95 ölçülür)
-- [ ] smee ile lokal kurulum `docs/github-app-setup.md` dosyasına eklenir
+- [x] Webhook rotasında **ham gövde** alınır. İmza (HMAC-SHA256, `X-Hub-Signature-256`) ham gövde üzerinde, uzunluk kontrolü + sabit zamanlı karşılaştırma ile doğrulanır. Geçersizse 401
+- [x] Bu rotaya özel gövde boyutu limiti (GitHub en fazla 25 MB gönderir)
+- [x] Olay yönlendirme: `ping` → 200; `push`; `installation` (created/deleted/suspend/unsuspend); `installation_repositories`; diğerleri 202 ile yok sayılır
+- [x] `push` filtresi: dal silme push'ları yok sayılır; ref, repo_id ve installation eşleşmesine bakılır; eşleşen her uygulama için bir build oluşur
+- [x] Delivery kaydı, build ekleme ve kuyruktaki eski build'lerin iptali **tek transaction**'da yapılır; aktif build'ler için iptal bayrağı ve kuyruğa ekleme commit'ten sonra
+- [x] Yanıt 200 ms'nin altında (testte p95 ölçülür)
+- [x] smee ile lokal kurulum `docs/github-app-setup.md` dosyasına eklenir
 
 **1.3 Worker ve durum makinesi**
-- [ ] `Builder` ve `Deployer` arayüzleri; `DockerBuilder`, `DockerDeployer` ve testler için sahte implementasyonlar
-- [ ] BullMQ işleyicisi (Bölüm 9): claim, heartbeat, reaper, reconciler, düzgün kapanış
-- [ ] Clone: geçici dizin; installation token ile belirtilen commit SHA'sının sığ (shallow) çekimi; token loga düşmez; dizin her durumda silinir
-- [ ] Build: `registry/liman/app-<id>:<sha>` etiketi; Liman label'ları (app-id, build-id)
-- [ ] Push ve digest yakalama; `image_ref` digest ile kaydedilir
-- [ ] Her adımda koşullu geçiş; hata durumunda `failed_stage` ve `error_message`
-- [ ] Zaman aşımı ve iptal (Bölüm 9)
-- [ ] Docker build önbelleğinin diski doldurmaması için periyodik temizlik
-- [ ] ADR-0004, ADR-0005, ADR-0006
+- [x] `Builder` ve `Deployer` arayüzleri; `DockerBuilder`, `DockerDeployer` ve testler için sahte implementasyonlar
+- [x] BullMQ işleyicisi (Bölüm 9): claim, heartbeat, reaper, reconciler, düzgün kapanış
+- [x] Clone: geçici dizin; installation token ile belirtilen commit SHA'sının sığ (shallow) çekimi; token loga düşmez; dizin her durumda silinir
+- [x] Build: `registry/liman/app-<id>:<sha>` etiketi; Liman label'ları (app-id, build-id)
+- [x] Push ve digest yakalama; `image_ref` digest ile kaydedilir
+- [x] Her adımda koşullu geçiş; hata durumunda `failed_stage` ve `error_message`
+- [x] Zaman aşımı ve iptal (Bölüm 9)
+- [x] Docker build önbelleğinin diski doldurmaması için periyodik temizlik
+- [x] ADR-0004, ADR-0005, ADR-0006
 
 **1.4 Canlı log**
-- [ ] Worker tarafı: satırlama, maskeleme, önce yaz sonra yayınla, `end` olayı (Bölüm 11)
-- [ ] SSE ucu: abone ol → geçmişi oku → tamponu boşalt → canlı akış; heartbeat; tek abone bağlantısı
-- [ ] Geçmiş log ucu (sayfalı)
-- [ ] Panel: build detay sayfası, canlı log görünümü
-- [ ] ADR-0007
+- [x] Worker tarafı: satırlama, maskeleme, önce yaz sonra yayınla, `end` olayı (Bölüm 11)
+- [x] SSE ucu: abone ol → geçmişi oku → tamponu boşalt → canlı akış; heartbeat; tek abone bağlantısı
+- [x] Geçmiş log ucu (sayfalı)
+- [x] Panel: build detay sayfası, canlı log görünümü
+- [x] ADR-0007
 
 **1.5 Deploy (Docker)**
-- [ ] Yeni konteyner `liman-app-<appId>-<deploymentId>` adıyla `liman-apps` ağında başlatılır. Env çözülür, `PORT` eklenir. Yeniden başlatma politikası `unless-stopped`. Limitler: bellek 256 MB, CPU 0.5, pids 256. Privileged yok
-- [ ] **Sağlık kontrolünü worker yapar:** konteyner adı ve portu üzerinden `health_path`'e 2 saniyede bir istek atılır; 60 saniye içinde art arda 3 başarılı yanıt (200–399) gerekir
-- [ ] Konteyner erken çıkarsa beklenmez: çıkış kodu ve konteynerin son 50 log satırı build loguna yazılır
-- [ ] **Trafik geçişi:** uygulamanın Traefik dinamik dosyası yeni konteyneri gösterecek şekilde atomik olarak yazılır (geçici dosyaya yaz, sonra yeniden adlandır). Traefik'in yeniden yüklemesi için kısa bir süre beklenir. Eski konteynere SIGTERM gönderilir (25 saniye süre), sonra kaldırılır
-- [ ] Sağlık kontrolü geçmezse yeni konteyner kaldırılır, eski sürüm çalışmaya devam eder, deployment ve build `failed` olur
-- [ ] Yeni deployment'ın `active`, eskisinin `superseded` olması ve build'in `succeeded` olması tek transaction'dadır
-- [ ] Uygulama başına advisory lock; eskime kontrolü (Bölüm 8, senaryo 4)
-- [ ] `POST /api/apps/:id/deployments`: rollback/redeploy. Build yapılmaz, deploy akışı aynıdır
-- [ ] `cleanup-app` işi: konteynerler, dinamik dosya ve DB satırları silinir (imajlar Faz 3'teki temizlikte)
-- [ ] Panel: deploy geçmişi, "Bu sürüme dön", env değişince "Yeniden deploy et" uyarısı
-- [ ] ADR-0008, ADR-0009
+- [x] Yeni konteyner `liman-app-<appId>-<deploymentId>` adıyla `liman-apps` ağında başlatılır. Env çözülür, `PORT` eklenir. Yeniden başlatma politikası `unless-stopped`. Limitler: bellek 256 MB, CPU 0.5, pids 256. Privileged yok
+- [x] **Sağlık kontrolünü worker yapar:** konteyner adı ve portu üzerinden `health_path`'e 2 saniyede bir istek atılır; 60 saniye içinde art arda 3 başarılı yanıt (200–399) gerekir
+- [x] Konteyner erken çıkarsa beklenmez: çıkış kodu ve konteynerin son 50 log satırı build loguna yazılır
+- [x] **Trafik geçişi:** uygulamanın Traefik dinamik dosyası yeni konteyneri gösterecek şekilde atomik olarak yazılır (geçici dosyaya yaz, sonra yeniden adlandır). Traefik'in yeniden yüklemesi için kısa bir süre beklenir. Eski konteynere SIGTERM gönderilir (25 saniye süre), sonra kaldırılır
+- [x] Sağlık kontrolü geçmezse yeni konteyner kaldırılır, eski sürüm çalışmaya devam eder, deployment ve build `failed` olur
+- [x] Yeni deployment'ın `active`, eskisinin `superseded` olması ve build'in `succeeded` olması tek transaction'dadır
+- [x] Uygulama başına advisory lock; eskime kontrolü (Bölüm 8, senaryo 4)
+- [x] `POST /api/apps/:id/deployments`: rollback/redeploy. Build yapılmaz, deploy akışı aynıdır
+- [x] `cleanup-app` işi: konteynerler, dinamik dosya ve DB satırları silinir (imajlar Faz 3'teki temizlikte)
+- [x] Panel: deploy geçmişi, "Bu sürüme dön", env değişince "Yeniden deploy et" uyarısı
+- [x] ADR-0008, ADR-0009
 
 **1.6 Testler, ölçüm, demo**
-- [ ] Bölüm 14'teki birim ve entegrasyon senaryoları
-- [ ] `liman-sample-app` reposu ve e2e betiği
-- [ ] Ölçümler: ortalama build süresi, push'tan yayına süre (Bölüm 18)
-- [ ] README v1: ne yapar, mimari şeması, ekran görüntüleri, kurulum, ölçümler, "How this was built"
-- [ ] 2 dakikalık demo videosu: push → canlı log → yayında → bozuk commit → eski sürüm ayakta → rollback
-- [ ] NOTES.md Faz 1 bölümü; kontrol soruları; `v0.2.0` etiketi ve release notları
+- [x] Bölüm 14'teki birim ve entegrasyon senaryoları
+- [x] `liman-sample-app` reposu ve e2e betiği
+- [x] Ölçümler: ortalama build süresi, push'tan yayına süre (Bölüm 18)
+- [x] README v1: ne yapar, mimari şeması, kurulum, ölçümler, "How this was built" (ekran görüntüleri Enes'in kararıyla yapılmadı, 2026-12-02)
+- [ ] 2 dakikalık demo videosu: push → canlı log → yayında → bozuk commit → eski sürüm ayakta → rollback (Enes'in kararıyla yapılmadı, 2026-12-02)
+- [x] NOTES.md Faz 1 bölümü; kontrol soruları; `v0.2.0` etiketi ve release notları
 
 **1.7 Elle build**
 > Bölüm 10'daki `POST /api/apps/:id/builds` hiçbir alt bölümün kutucuğunda yoktu; 1.6'dan sonra eklendi. Yeni uygulama ilk push'u beklemeden, geçici bir hatayla düşen build de aynı commit için yeniden build edilebilsin diye.
-- [ ] `POST /api/apps/:id/builds`: dalın son commit'i GitHub'dan alınır, `trigger = manual` ile `queued` build açılır, 202 döner. Uygulama `deleting` ya da kurulum askıdaysa 409, GitHub hatasında 502
-- [ ] Kuyruktaki eski build'lerin iptali ve yeni build aynı transaction'da; çalışan build'lere iptal bayrağı ve kuyruğa ekleme commit'ten sonra (push ile aynı kod)
-- [ ] Uygulama başına 10 saniyede 1 istek; aşılırsa 429
-- [ ] Panel: uygulama sayfasında "Build now" düğmesi; yeni build'in sayfasına gider
-- [ ] Testler (entegrasyon, panel) ve e2e'de bir adım
+- [x] `POST /api/apps/:id/builds`: dalın son commit'i GitHub'dan alınır, `trigger = manual` ile `queued` build açılır, 202 döner. Uygulama `deleting` ya da kurulum askıdaysa 409, GitHub hatasında 502
+- [x] Kuyruktaki eski build'lerin iptali ve yeni build aynı transaction'da; çalışan build'lere iptal bayrağı ve kuyruğa ekleme commit'ten sonra (push ile aynı kod)
+- [x] Uygulama başına 10 saniyede 1 istek; aşılırsa 429
+- [x] Panel: uygulama sayfasında "Build now" düğmesi; yeni build'in sayfasına gider
+- [x] Testler (entegrasyon, panel) ve e2e'de bir adım
 
 **Bitti tanımı:**
 - Örnek repoya push atınca panelde log canlı akıyor ve uygulama birkaç dakika içinde `sample.localhost` adresinde yayında.
