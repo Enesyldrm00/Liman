@@ -18,6 +18,8 @@ export type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
 
 /** Commit messages are for display; a longer one is cut so a row stays small. */
 export const COMMIT_MESSAGE_MAX_LENGTH = 2000;
+/** Author names come from git and are whatever the committer typed. */
+export const COMMIT_AUTHOR_MAX_LENGTH = 255;
 
 export interface NewBuild {
   appId: string;
@@ -62,6 +64,7 @@ export async function replaceQueuedBuild(tx: Tx, build: NewBuild): Promise<Repla
     .values({
       ...build,
       commitMessage: build.commitMessage?.slice(0, COMMIT_MESSAGE_MAX_LENGTH) ?? null,
+      commitAuthor: build.commitAuthor?.slice(0, COMMIT_AUTHOR_MAX_LENGTH) ?? null,
     })
     .returning({ id: builds.id });
   if (!inserted) {

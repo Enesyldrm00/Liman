@@ -92,7 +92,8 @@ const branchListSchema = z.array(branchResponseSchema);
 const branchHeadResponseSchema = z.object({
   name: z.string(),
   commit: z.object({
-    sha: z.string(),
+    // Goes into a build and, in the worker, a git argument: the same check as a push's SHA.
+    sha: z.string().regex(/^[0-9a-f]{40}$/),
     commit: z
       .object({ message: z.string(), author: z.object({ name: z.string() }).nullish() })
       .nullish(),

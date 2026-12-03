@@ -301,6 +301,11 @@ describe("getBranch", () => {
     expect(await gh.getBranch(7, "enes/app", "main")).toMatchObject({ commitAuthor: "Enes Y" });
   });
 
+  it("refuses a head commit SHA that is not 40 hex characters", async () => {
+    const { gh } = app(() => Response.json({ name: "main", commit: { sha: "--upload-pack=x" } }));
+    await expect(gh.getBranch(7, "enes/app", "main")).rejects.toBeInstanceOf(GitHubApiError);
+  });
+
   it("returns null when the branch does not exist", async () => {
     const { gh } = app(() => Response.json({ message: "Branch not found" }, { status: 404 }));
     expect(await gh.getBranch(7, "enes/app", "nope")).toBeNull();
