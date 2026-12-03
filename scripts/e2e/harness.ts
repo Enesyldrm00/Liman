@@ -184,6 +184,20 @@ export function waitForBuild(h: Harness, app: App, tag: ScenarioTag): Promise<Bu
   });
 }
 
+/** A build by ID, once it has a final status. */
+export function waitForBuildId(h: Harness, buildId: string): Promise<Build> {
+  return waitFor({
+    what: `build ${buildId}`,
+    timeoutMs: BUILD_TIMEOUT_MS,
+    transient: isTransientError,
+    probe: async () => {
+      const build = await h.api.build(buildId);
+      return { done: isTerminalBuildStatus(build.status) ? build : undefined, seen: build };
+    },
+    describe: (build) => describeBuild(build),
+  });
+}
+
 /** Status for the console; only the first line of an error (the rest is the build log). */
 export function describeBuild(build: Build): string {
   if (build.status !== "failed") return build.status;
@@ -203,6 +217,19 @@ export async function liveRelease(app: App): Promise<string | null> {
   } catch {
     return null;
   }
+}
+
+/** Waits until the app answers with any release; returns it. */
+export function waitForAnyRelease(app: App): Promise<string> {
+  return waitFor({
+    what: `${app.subdomain} to answer`,
+    timeoutMs: RELEASE_TIMEOUT_MS,
+    intervalMs: 500,
+    probe: async () => {
+      const seen = await liveRelease(app);
+      return { done: seen ?? undefined, seen };
+    },
+  });
 }
 
 export function waitForRelease(

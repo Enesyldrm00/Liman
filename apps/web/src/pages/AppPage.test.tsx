@@ -1,6 +1,7 @@
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
+import { lastStream, stubEventSource } from "../test/eventsource";
 import { apiError, stubFetch, type Routes } from "../test/fetch";
 import { renderApp, testUser } from "../test/render";
 
@@ -96,6 +97,61 @@ describe("app page", () => {
     signedIn({ [`GET ${appPath}`]: apiError(403, "forbidden") });
     renderApp(`/apps/${app.id}`);
     expect(await screen.findByRole("heading", { name: "App not found" })).toBeInTheDocument();
+  });
+});
+
+describe("build now", () => {
+  const started = {
+    ...builds.items[0],
+    id: "1b2c3d4e-5f60-4a7b-8c9d-0e1f2a3b4c5d",
+    trigger: "manual",
+    commitMessage: "Add login page",
+    status: "queued",
+    failedStage: null,
+    errorMessage: null,
+    startedAt: null,
+    finishedAt: null,
+  };
+
+  it("starts a build of the branch and opens it", async () => {
+    stubEventSource();
+    const mock = signedIn({
+      [`POST ${appPath}/builds`]: { status: 202, body: started },
+      [`GET /api/builds/${started.id}`]: { body: started },
+    });
+    renderApp(`/apps/${app.id}`);
+    await userEvent.click(await screen.findByRole("button", { name: "Build now" }));
+    expect(await screen.findByRole("heading", { name: "Add login page" })).toBeInTheDocument();
+    expect(lastStream().url).toBe(`/api/builds/${started.id}/logs/stream`);
+    const posts = mock.mock.calls.filter(([, init]) => init?.method === "POST");
+    expect(posts).toHaveLength(1);
+  });
+
+  it.each([
+    [
+      apiError(409, "conflict", "Installation is suspended on GitHub"),
+      "Installation is suspended on GitHub",
+    ],
+    [
+      apiError(429, "rate_limited", "Too many requests"),
+      "A build was just started. Wait a few seconds.",
+    ],
+    [
+      apiError(502, "upstream_failed", "GitHub request failed"),
+      "GitHub did not answer. Wait a few seconds and try again.",
+    ],
+  ])("explains a refused build (%#)", async (answer, text) => {
+    signedIn({ [`POST ${appPath}/builds`]: answer });
+    renderApp(`/apps/${app.id}`);
+    await userEvent.click(await screen.findByRole("button", { name: "Build now" }));
+    expect(await screen.findByText(text)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Blog" })).toBeInTheDocument();
+  });
+
+  it("cannot be used while the app is being deleted", async () => {
+    signedIn({ [`GET ${appPath}`]: { body: { ...app, status: "deleting" } } });
+    renderApp(`/apps/${app.id}`);
+    expect(await screen.findByRole("button", { name: "Build now" })).toBeDisabled();
   });
 });
 

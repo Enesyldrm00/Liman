@@ -1,4 +1,5 @@
 import type { App } from "@liman/shared";
+import { ApiError } from "./api.js";
 import {
   activeDeployment,
   createScratchApp,
@@ -6,7 +7,9 @@ import {
   describeBuild,
   liveRelease,
   push,
+  waitForAnyRelease,
   waitForBuild,
+  waitForBuildId,
   waitForDeployment,
   waitForRelease,
   type Harness,
@@ -217,11 +220,56 @@ async function quickPushes(h: Harness, app: App): Promise<void> {
   ok(`${app.url} serves release good-next`);
 }
 
+/** The manual build's window (ROADMAP 1.7): one per app per 10 seconds. */
+const MANUAL_BUILD_WINDOW_MS = 10_000;
+
+/** Manual build (1.7): a new app goes live without a push, and a commit can be rebuilt. */
+async function manualBuild(h: Harness, app: App): Promise<void> {
+  step("a new app goes live without a push (manual build)");
+  const startedAt = Date.now();
+  const first = await h.api.startBuild(app.id);
+  check(first.trigger === "manual", `manual build: trigger is ${first.trigger}`);
+  ok(`manual build of ${first.commitSha.slice(0, 7)} queued`);
+
+  const limited = await h.api.startBuild(app.id).then(
+    () => null,
+    (error: unknown) => error,
+  );
+  check(
+    limited instanceof ApiError && limited.status === 429,
+    `a second manual build within 10 s: expected 429, got ${String(limited)}`,
+  );
+  ok("a second request within 10 s is refused (429)");
+
+  const built = await waitForBuildId(h, first.id);
+  check(built.status === "succeeded", `manual build: got ${describeBuild(built)}`);
+  const release = await waitForAnyRelease(app);
+  ok(`build succeeded; ${app.url} serves release ${release}`);
+
+  step("the same commit can be built again");
+  const wait = startedAt + MANUAL_BUILD_WINDOW_MS - Date.now();
+  if (wait > 0) await sleep(wait + 500);
+  const again = await h.api.startBuild(app.id);
+  check(
+    again.id !== first.id && again.commitSha === first.commitSha,
+    "manual build: expected a new build of the same commit",
+  );
+  const rebuilt = await waitForBuildId(h, again.id);
+  check(rebuilt.status === "succeeded", `rebuild: got ${describeBuild(rebuilt)}`);
+  const active = (await h.api.deployments(app.id)).filter((d) => d.status === "active");
+  check(
+    active.length === 1 && active[0]?.buildId === again.id,
+    `rebuild: expected its deployment to be the one active, got ${String(active.length)}`,
+  );
+  ok("a new build of the same commit succeeded and is the one active deployment");
+}
+
 export async function runScenarios(h: Harness, options: { keep: boolean }): Promise<Tally> {
   const tally: Tally = { switching: 0, refusing: 0 };
   const flows: [string, (h: Harness, app: App, tally: Tally) => Promise<void>][] = [
     ["main", mainFlow],
     ["quick", quickPushes],
+    ["manual", manualBuild],
   ];
   for (const [label, flow] of flows) {
     console.log(`\n== ${label} flow`);

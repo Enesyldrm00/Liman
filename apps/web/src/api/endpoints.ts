@@ -108,6 +108,11 @@ export function fetchBuilds(appId: string, cursor: string | null): Promise<Build
   return getJson(`${appPath(appId)}/builds${query}`, buildPageSchema);
 }
 
+/** Builds the head of the app's branch now; the worker picks it up like a push build (202). */
+export function startBuild(appId: string): Promise<Build> {
+  return sendJson("POST", `${appPath(appId)}/builds`, undefined, buildSchema);
+}
+
 /** The deploy history, newest first; `cursor` comes from the last page. */
 export function fetchDeployments(appId: string, cursor: string | null): Promise<DeploymentPage> {
   const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
