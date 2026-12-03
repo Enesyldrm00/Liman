@@ -271,10 +271,34 @@ describe("getBranch", () => {
     expect(await gh.getBranch(7, "enes/app", "feature/login")).toEqual({
       name: "feature/login",
       commitSha: "c".repeat(40),
+      commitMessage: null,
+      commitAuthor: null,
     });
     expect(calls.at(-1)?.url).toBe(
       "https://api.github.com/repos/enes/app/branches/feature%2Flogin",
     );
+  });
+
+  it("returns the head commit's message and author", async () => {
+    const commit = (author: { login: string } | null) => ({
+      name: "main",
+      commit: {
+        sha: "d".repeat(40),
+        commit: { message: "Fix the login page", author: { name: "Enes Y" } },
+        author,
+      },
+    });
+    let body = commit({ login: "enes" });
+    const { gh } = app(() => Response.json(body));
+    expect(await gh.getBranch(7, "enes/app", "main")).toEqual({
+      name: "main",
+      commitSha: "d".repeat(40),
+      commitMessage: "Fix the login page",
+      commitAuthor: "enes",
+    });
+    // Not linked to a GitHub account: the git author name.
+    body = commit(null);
+    expect(await gh.getBranch(7, "enes/app", "main")).toMatchObject({ commitAuthor: "Enes Y" });
   });
 
   it("returns null when the branch does not exist", async () => {

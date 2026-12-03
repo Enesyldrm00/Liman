@@ -38,8 +38,19 @@ export interface GitHubApp {
     repoFullName: string,
     page: number,
   ): Promise<GitHubPage<Branch>>;
-  /** The branch, or null when the repository has no branch of that name. */
-  getBranch(installationId: number, repoFullName: string, branch: string): Promise<Branch | null>;
+  /** The branch and its head commit, or null when the repository has no branch of that name. */
+  getBranch(
+    installationId: number,
+    repoFullName: string,
+    branch: string,
+  ): Promise<BranchHead | null>;
+}
+
+/** A branch with its head commit's message and author, for a manual build (1.7). */
+export interface BranchHead extends Branch {
+  commitMessage: string | null;
+  /** GitHub login when the commit is linked to an account, else the git author name. */
+  commitAuthor: string | null;
 }
 
 /**
@@ -77,6 +88,17 @@ const repoListSchema = z.object({ repositories: z.array(repoResponseSchema) });
 
 const branchResponseSchema = z.object({ name: z.string(), commit: z.object({ sha: z.string() }) });
 const branchListSchema = z.array(branchResponseSchema);
+/** `GET …/branches/:branch` also carries the head commit; the list endpoint does not. */
+const branchHeadResponseSchema = z.object({
+  name: z.string(),
+  commit: z.object({
+    sha: z.string(),
+    commit: z
+      .object({ message: z.string(), author: z.object({ name: z.string() }).nullish() })
+      .nullish(),
+    author: z.object({ login: z.string() }).nullish(),
+  }),
+});
 
 function toRepo(repo: z.infer<typeof repoResponseSchema>): Repo {
   return {
@@ -236,8 +258,17 @@ export function createGitHubApp(options: GitHubAppOptions): GitHubApp {
         await response.body?.cancel().catch(() => undefined);
         return null;
       }
-      const body = parse(branchResponseSchema, await readJson(response, "branch", fail), "branch");
-      return { name: body.name, commitSha: body.commit.sha };
+      const body = parse(
+        branchHeadResponseSchema,
+        await readJson(response, "branch", fail),
+        "branch",
+      );
+      return {
+        name: body.name,
+        commitSha: body.commit.sha,
+        commitMessage: body.commit.commit?.message ?? null,
+        commitAuthor: body.commit.author?.login ?? body.commit.commit?.author?.name ?? null,
+      };
     },
   };
 }

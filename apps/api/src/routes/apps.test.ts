@@ -26,7 +26,6 @@ import {
   appPageSchema,
   appSchema,
   envListSchema,
-  type Branch,
   type CleanupAppJob,
   type JobName,
   type Repo,
@@ -41,7 +40,7 @@ import { unusedLogHub } from "../test/stubs.js";
 import type { GitHubAuth } from "../auth/github.js";
 import { createSessionStore } from "../auth/sessions.js";
 import type { Config } from "../config/index.js";
-import { GitHubApiError, type GitHubApp } from "@liman/github";
+import { GitHubApiError, type BranchHead, type GitHubApp } from "@liman/github";
 import { syncInstallations } from "../github/installations.js";
 import { createLogger } from "../logger.js";
 import { pipelineQueueFrom } from "../queue.js";
@@ -106,13 +105,15 @@ const fakeGitHubApp: GitHubApp = {
     if (github.fail) return Promise.reject(new GitHubApiError("repos_http_500", 500));
     return Promise.resolve(github.repos.get(installationId)?.find((r) => r.id === repoId) ?? null);
   },
-  async getBranch(_installationId, fullName, branch): Promise<Branch | null> {
+  async getBranch(_installationId, fullName, branch): Promise<BranchHead | null> {
     github.onBranchLookup?.();
     if (github.branchGate) await github.branchGate;
     const id = Number(fullName.split("-").at(-1));
     const name = github.renamed.get(branch) ?? branch;
     const found = github.branches.get(id)?.includes(name);
-    return found ? { name, commitSha: "a".repeat(40) } : null;
+    return found
+      ? { name, commitSha: "a".repeat(40), commitMessage: null, commitAuthor: null }
+      : null;
   },
 };
 
