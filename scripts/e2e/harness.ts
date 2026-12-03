@@ -184,7 +184,6 @@ export function waitForBuild(h: Harness, app: App, tag: ScenarioTag): Promise<Bu
   });
 }
 
-/** Status for the console; only the first line of an error (the rest is the build log). */
 /** A build by ID, once it has a final status. */
 export function waitForBuildId(h: Harness, buildId: string): Promise<Build> {
   return waitFor({
@@ -199,6 +198,7 @@ export function waitForBuildId(h: Harness, buildId: string): Promise<Build> {
   });
 }
 
+/** Status for the console; only the first line of an error (the rest is the build log). */
 export function describeBuild(build: Build): string {
   if (build.status !== "failed") return build.status;
   const firstLine = build.errorMessage?.split("\n", 1)[0] ?? "";

@@ -270,10 +270,19 @@ Faz özetleri ve mülakat hazırlığı. Alt bölüm notları önce "Taslak notl
 - **GitHub:** `getBranch` artık başındaki commit'in mesajını ve yazarını da döndürüyor (`BranchHead`). Yazar, commit bir GitHub hesabına bağlıysa login, değilse git'teki ad. Mesaj push'taki gibi 2000 karakterde kesiliyor.
 - **Panel:** Builds bölümünde "Build now" düğmesi var ve yeni build'in sayfasına gidiyor. 409'da API'nin mesajı, 429 ve 502'de kendi açıklaması gösteriliyor. Uygulama `deleting` iken düğme kapalı.
 - **Testler:**
-  - Entegrasyon testleri (14): gerçek Postgres ve Redis ile çalışıyor; GitHub sahte, kuyruk kaydedici.
+  - Entegrasyon testleri (18): gerçek Postgres ve Redis ile çalışıyor; GitHub sahte, kuyruk kaydedici.
   - Panel testleri (5).
   - e2e'de yeni "manual" akışı: push olmadan yayına çıkıyor, 10 sn içinde ikinci istek 429 alıyor, aynı commit yeniden build edilip tek aktif deployment oluyor. Gerçek stack'te bütün e2e 164 sn'de geçti.
+- **İnceleme ve denetimin yakaladıkları (düzeltildi):**
+  - **Dal değişikliğiyle yarış:** GitHub çağrıları sürerken dal PATCH ile değişirse eski dalın commit'i build edilip yeni dalın push build'ini iptal edebiliyordu. Artık kilit altında dal ve repo yeniden kontrol ediliyor; değiştiyse 409 dönüyor.
+  - **Kurulum askıya alınırsa:** kurulum da artık kilit altında yeniden kontrol ediliyor (`FOR KEY SHARE`, uygulama oluştururken olduğu gibi).
+  - **Testsiz kontroller:** transaction içindeki `deleting`, dal ve askı kontrollerini hiçbir test çalıştırmıyordu. Testlere GitHub çağrısı sırasında değişiklik yapan bir kanca eklendi.
+  - **SHA biçimi:** GitHub'dan gelen SHA artık push'taki gibi 40 hex karakter olarak doğrulanıyor. Worker zaten kontrol ediyordu, ama iki yol aynı davransın.
+  - **Yazar adı:** 255 karakterde kesiliyor; ortak fonksiyonda olduğu için push için de geçerli.
+  - **502 mesajı:** 502'de de pencere harcanıyor. Panel "birkaç saniye bekleyip tekrar dene" diyor.
+  - e2e'de yanlış fonksiyonun üstünde kalan bir yorum düzeltildi.
 - **Kırılgan noktalar:**
+  - Hız sınırı uygulama başına; kullanıcı başına bir sınır yok. Her istek en fazla 10 sayfa repo listesi ve 1 dal sorgusu yapıyor. Aynı kurulumdaki birçok uygulamaya paralel istek atan biri, kurulumun saatlik 5000'lik GitHub kotasını tüketebilir ve kota bitince push build'leri de etkilenir. Kullanıcılar izin listesiyle sınırlı olduğu için etkisi düşük. Park alanındaki "GitHub'a giden uçlarda kullanıcı başına hız sınırı" maddesine bağlı.
   - Elle build dalın o anki başını build ediyor. Push webhook'u gecikmişse aynı commit hem elle hem push ile build edilebilir. Zararsız: ikincisi birincinin kuyruktaki hâlini iptal ediyor ya da ona bayrak yazıyor.
 
 ## Faz 0 — İskelet · `v0.1.0`
