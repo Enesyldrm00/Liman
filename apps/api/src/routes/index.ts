@@ -8,6 +8,7 @@ import { buildsRouter, type BuildRouteDeps } from "./builds.js";
 import { deploymentsRouter, type DeploymentRouteDeps } from "./deployments.js";
 import { envRouter, type EnvRouteDeps } from "./env.js";
 import { githubRouter, type GitHubRouteDeps } from "./github.js";
+import { manualBuildRouter, type ManualBuildRouteDeps } from "./manual-build.js";
 import { webhookRouter, type WebhookRouteDeps } from "../webhooks/router.js";
 
 export type ApiDeps = AuthRouteDeps &
@@ -16,6 +17,7 @@ export type ApiDeps = AuthRouteDeps &
   EnvRouteDeps &
   BuildRouteDeps &
   DeploymentRouteDeps &
+  ManualBuildRouteDeps &
   WebhookRouteDeps;
 
 /** Mounts everything under `/api`. Pass the result to `createApp({ registerRoutes })`. */
@@ -40,6 +42,7 @@ export function apiRoutes(deps: ApiDeps): (app: Express) => void {
     app.use("/api", envRouter(deps));
     app.use("/api", appsRouter(deps));
     app.use("/api", buildsRouter(deps));
+    app.use("/api", manualBuildRouter(deps));
     app.use("/api", deploymentsRouter(deps));
   };
 }
