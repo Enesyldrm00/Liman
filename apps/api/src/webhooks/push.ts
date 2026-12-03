@@ -1,10 +1,7 @@
 import { apps, builds, githubInstallations, webhookDeliveries, type Database } from "@liman/db";
-import { WORKER_CANCELLABLE_BUILD_STATUSES } from "@liman/shared";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
+import { replaceQueuedBuild } from "../builds/enqueue.js";
 import { branchOf, type PushEvent } from "./events.js";
-
-/** Commit messages are for display; a longer one is cut so a row stays small. */
-export const COMMIT_MESSAGE_MAX_LENGTH = 2000;
 
 export type PushResult =
   /** Nothing to do: tag, branch deletion, or no active app on this repo and branch. */
@@ -74,7 +71,7 @@ export async function handlePush(
       return { kind: "duplicate" } as const;
     }
 
-    const commitMessage = push.head_commit?.message.slice(0, COMMIT_MESSAGE_MAX_LENGTH) ?? null;
+    const commitMessage = push.head_commit?.message ?? null;
     const commitAuthor = push.head_commit?.author.username ?? push.head_commit?.author.name ?? null;
 
     const buildIds: string[] = [];
@@ -83,7 +80,7 @@ export async function handlePush(
     for (const app of matching) {
       // Replay guard (approved park item): the delivery ID is not covered by the
       // signature, so a signed body re-sent with a fresh ID must not start a second
-      // build of the same commit. A deliberate rebuild is the manual build (1.5).
+      // build of the same commit. A deliberate rebuild is the manual build (1.7).
       const [existing] = await tx
         .select({ id: builds.id })
         .from(builds)
@@ -100,37 +97,16 @@ export async function handlePush(
         continue;
       }
 
-      // Scenario 1: a newer push makes the waiting build pointless. Conditional on the
-      // status, so a build the worker claimed meanwhile is not touched here.
-      await tx
-        .update(builds)
-        .set({ status: "cancelled", finishedAt: new Date() })
-        .where(and(eq(builds.appId, app.id), eq(builds.status, "queued")));
-
-      // Scenario 2: builds already running get a cancel flag after the commit. A build in
-      // `deploying` is left alone and finishes (scenario 3).
-      const running = await tx
-        .select({ id: builds.id })
-        .from(builds)
-        .where(
-          and(eq(builds.appId, app.id), inArray(builds.status, WORKER_CANCELLABLE_BUILD_STATUSES)),
-        );
-      cancelFlags.push(...running.map((row) => row.id));
-
-      const [build] = await tx
-        .insert(builds)
-        .values({
-          appId: app.id,
-          trigger: "push",
-          commitSha: push.after,
-          commitMessage,
-          commitAuthor,
-          deliveryId,
-        })
-        .returning({ id: builds.id });
-      if (build) {
-        buildIds.push(build.id);
-      }
+      const replaced = await replaceQueuedBuild(tx, {
+        appId: app.id,
+        trigger: "push",
+        commitSha: push.after,
+        commitMessage,
+        commitAuthor,
+        deliveryId,
+      });
+      buildIds.push(replaced.buildId);
+      cancelFlags.push(...replaced.cancelFlags);
     }
     return { kind: "queued", buildIds, cancelFlags, alreadyBuilt } as const;
   });
