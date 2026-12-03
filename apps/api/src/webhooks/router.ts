@@ -1,7 +1,7 @@
-import { safeError, type Database } from "@liman/db";
-import { BUILD_CANCEL_TTL_SECONDS, buildCancelKey } from "@liman/shared";
+import type { Database } from "@liman/db";
 import express, { Router, type Request, type Response } from "express";
 import type { Redis } from "ioredis";
+import { startBuilds } from "../builds/enqueue.js";
 import type { Config } from "../config/index.js";
 import type { PipelineQueue } from "../queue.js";
 import { sendError } from "../routes/helpers.js";
@@ -112,9 +112,7 @@ export function webhookRouter(deps: WebhookRouteDeps): Router {
             res.status(200).json({ status: "duplicate" });
             return;
           }
-          // After the commit. If Redis fails here the builds still exist: the reconciler
-          // re-queues them (1.3), and a missed flag only lets an old build finish.
-          await afterCommit(log, result.buildIds, result.cancelFlags);
+          await startBuilds({ redis, pipeline }, log, result.buildIds, result.cancelFlags);
           log.info(
             {
               builds: result.buildIds.length,
@@ -161,34 +159,6 @@ export function webhookRouter(deps: WebhookRouteDeps): Router {
       }
     },
   );
-
-  async function afterCommit(
-    log: Request["log"],
-    buildIds: readonly string[],
-    cancelFlags: readonly string[],
-  ): Promise<void> {
-    if (cancelFlags.length > 0) {
-      try {
-        const multi = redis.multi();
-        for (const id of cancelFlags) {
-          multi.set(buildCancelKey(id), "1", "EX", BUILD_CANCEL_TTL_SECONDS);
-        }
-        // ioredis reports per-command failures (READONLY, OOM) in the result, not by throwing.
-        const replies = (await multi.exec()) ?? [];
-        const failed = replies.filter(([err]) => err !== null).length;
-        if (failed > 0) {
-          log.error({ failed }, "could not set some build cancel flags");
-        }
-      } catch (error) {
-        log.error({ err: safeError(error) }, "could not set build cancel flags");
-      }
-    }
-    try {
-      await pipeline.addBuilds(buildIds);
-    } catch (error) {
-      log.error({ err: safeError(error) }, "could not queue builds; the reconciler will");
-    }
-  }
 
   return router;
 }

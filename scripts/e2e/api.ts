@@ -134,6 +134,11 @@ export class LimanApi {
     return this.call(buildSchema, "GET", `/builds/${buildId}`);
   }
 
+  /** Builds the head of the app's branch (manual build, 1.7). */
+  startBuild(appId: string): Promise<Build> {
+    return this.call(buildSchema, "POST", `/apps/${appId}/builds`);
+  }
+
   async deployments(appId: string): Promise<Deployment[]> {
     return (await this.call(deploymentPageSchema, "GET", `/apps/${appId}/deployments`)).items;
   }

@@ -10,6 +10,7 @@ A small self-hosted PaaS: push to GitHub, Liman builds the image, deploys it and
 
 - **Push to deploy.** A push to the configured branch reaches Liman as a signed GitHub webhook. Liman clones that exact commit, builds the repository's `Dockerfile`, pushes the image to its registry and starts it.
 - **No failed requests on a deploy, and no bad releases.** The new version gets traffic only after its own health check passes three times in a row, and the old one is stopped only after the switch. If the new one fails, crashes or does not build, the old version keeps serving. The end-to-end run checks both (see [Measurements](#measurements)).
+- **Build now.** A new app can go live before its first push, and a build that failed for a passing reason (say, the registry was down) can be retried for the same commit. One manual build per app every 10 seconds.
 - **Live build logs** in the panel, streamed over SSE, with secrets masked.
 - **Deploy history, rollback and redeploy.** Rolling back deploys an earlier image by digest, without building again.
 - **Encrypted environment variables**, given to the app only at runtime (AES-256-GCM, never in the image or the build).
@@ -95,7 +96,6 @@ Accepted on purpose and recorded in ADRs; Phase 2 removes the first two.
 - The worker builds through the host's Docker socket, which is root-equivalent on the host. Only allow-listed users can deploy ([ADR-0006](docs/adr/0006-docker-socket-riski.md); Phase 2: rootless Buildah in user namespaces).
 - One node, no high availability. No build cache: every build starts from scratch.
 - A rollback restores the image, not the environment variables ([ADR-0009](docs/adr/0009-env-calisma-zamaninda.md)).
-- No manual build yet (`POST /api/apps/:id/builds` in the roadmap): a new app deploys on its first push after it is created, and a commit whose build failed for a passing reason (say, the registry was down) builds again only with a new commit.
 
 ## Requirements
 
@@ -154,6 +154,8 @@ Sign-in, repository access and webhooks go through a GitHub App. For development
 | Dockerfile fails         | `bad-build`         | `failed (building)`, no deployment; old version keeps serving                |
 | Rollback                 | —                   | the first build is the one active deployment, `good-next` superseded         |
 | Two pushes back to back  | `good`, `good-next` | first `cancelled` and never deployed, second goes live                       |
+| Manual build, new app    | branch head         | no push needed: `succeeded` and served; a second request within 10 s is 429  |
+| Manual build again       | branch head         | a new build of the same commit succeeds and is the one active deployment     |
 
 Setup, once:
 

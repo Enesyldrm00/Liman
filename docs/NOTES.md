@@ -36,7 +36,7 @@ Faz özetleri ve mülakat hazırlığı. Alt bölüm notları önce "Taslak notl
 - **Kırılgan noktalar:**
   - smee.io gövdeyi ayrıştırıp yeniden JSON'a çeviriyor; şimdiye kadar baytlar aynı çıktı ve imza tuttu, ama GitHub kaçışlı bir karakter gönderirse (ör. ` `) lokalde 401 görülebilir. Üretimde GitHub doğrudan API'ye gönderiyor.
   - GitHub'ın "Redeliver"ı aynı delivery kimliğini kullanıyor: tekrar gönderilen teslimat `duplicate` olur. Yeniden denemek için yeni commit gerekir.
-  - Tekrar koruması yüzünden aynı commit'i bilerek yeniden push etmek build başlatmıyor. Daha yeni bir commit'ten sonra dalı eski (daha önce build edilmiş) bir commit'e geri almak da yeni build açmıyor; yayında yeni sürüm kalır. Geri almak için elle build ya da rollback (1.5).
+  - Tekrar koruması yüzünden aynı commit'i bilerek yeniden push etmek build başlatmıyor. Daha yeni bir commit'ten sonra dalı eski (daha önce build edilmiş) bir commit'e geri almak da yeni build açmıyor; yayında yeni sürüm kalır. Geri almak için elle build (1.7) ya da rollback (1.5).
   - Yok sayılan teslimatlar kaydedilmiyor; aynı kimlikle sonradan eşleşecek bir teslimat gelirse (ör. arada uygulama oluşturulduysa) işlenir. İstenen davranış bu.
   - Kaldırılıp yeniden kurulan App yeni kurulum kimliği alıyor; eski kuruluma bağlı uygulamalar yeniden oluşturulmalı (ADR-0021).
   - `webhook_deliveries` 7 günlük temizliği Faz 3'te; o zamana kadar büyüyor (yalnızca işlenen teslimatlar).
@@ -247,14 +247,43 @@ Faz özetleri ve mülakat hazırlığı. Alt bölüm notları önce "Taslak notl
     - README ve `.env.example` çerezin nasıl korunacağını anlatıyor.
 - **Ölçümün sınırı:** Push'tan yayına süresi webhook'un gönderildiği andan başlıyor; GitHub ve smee gecikmesi dahil değil. 1.5'teki gerçek push denemesi ~10 sn'ydi, yani fark küçük. Ölçümler Windows + Docker Desktop'ta, temel imaj önceden çekilmişken yapıldı; VPS'te Faz 4'te yeniden ölçülecek.
 - **Demo videosu ve ekran görüntüleri:** Enes'in kararıyla (2026-12-02) yapılmıyor. README'deki yer tutucu kaldırıldı. Projeyi anlatan kanıt e2e çıktısı ve ölçümler.
-- **Elle build eksik:** ROADMAP §10'daki `POST /api/apps/:id/builds` hiç yazılmadı (hiçbir alt bölüm kutucuğunda yoktu). Sonuçları:
-  - Yeni bir uygulama ancak ilk push'ta deploy oluyor.
-  - Geçici bir hatayla düşen build aynı commit için yeniden denenemiyor.
-  - README'nin "Known limitations" bölümüne yazıldı.
+- **Elle build eksikti:** ROADMAP §10'daki `POST /api/apps/:id/builds` hiçbir alt bölümün kutucuğunda yoktu. Yeni uygulama ancak ilk push'ta deploy oluyordu, geçici bir hatayla düşen build de aynı commit için yeniden denenemiyordu. 1.7'de yazıldı.
 - **Kırılgan noktalar:**
   - e2e CI'da çalışmıyor; gerçek stack, GitHub App ve oturum çerezi istiyor. Kırılırsa ancak elle çalıştırınca fark edilir.
   - Oturum çerezi `.env`'de düz metin duruyor (git'e girmiyor). Çıkış yapınca geçersiz oluyor.
   - Silinen e2e uygulamalarının imajları registry'de birikiyor; temizliği Faz 3'te.
+
+### 1.7 Elle build
+
+- 1.6'dan sonra eklendi (Enes'in onayıyla). §10'daki uç hiçbir alt bölümün kutucuğunda yoktu. Bu yüzden Application-Tracking-System eklendiğinde push gelene kadar 404 verdi.
+- `POST /api/apps/:id/builds` (`routes/manual-build.ts`) şu sırayla çalışıyor:
+  - Oturum, Origin ve sahiplik kontrolü yapılıyor. Uygulama `deleting` ise 409, kurulum askıda ya da kaldırılmışsa 409 dönüyor.
+  - Hız sınırına bakılıyor. 429 dönerse GitHub'a hiç gidilmiyor.
+  - GitHub'a önce repo ID'siyle soruluyor. Kayıtlı ad yalnızca gösterim için; repo yeniden adlandırılırsa o ad başka bir repoya ait olabilir. Repo kurulumdan çıkmışsa 409 dönüyor.
+  - Sonra dalın başı alınıyor. Dal yoksa ya da yeniden adlandırılmışsa 409, GitHub hata verirse 502 dönüyor.
+  - Son olarak tek transaction'da uygulama satırı kilitleniyor ve `manual` build ekleniyor. Yanıt 202 ve build'in kendisi.
+- **Ortak kod:** kuyruktaki build'leri iptal etme, çalışan build'leri toplama, yeni build ekleme ve commit sonrası bayrak ile kuyruk adımları `builds/enqueue.ts`'e taşındı. Push da elle build de aynı iki fonksiyonu çağırıyor, yani §8'deki senaryo 1–3 iki yolda da aynı. Webhook testleri değişmeden geçti.
+- **Tekrar koruması:** yalnızca `trigger = 'push'` build'lere bakıyor. Elle build aynı commit'i bilerek yeniden build edebiliyor; zaten amaç bu.
+- **Hız sınırı:** sayaç `hitRateLimit`'e ayrıldı. Giriş limiti hâlâ IP'ye göre middleware olarak çalışıyor. Elle build'de anahtar `app.id` ve sayım sahiplik kontrolünden sonra yapılıyor; böylece başkası senin uygulamanın penceresini harcayamıyor.
+  - Onaylanan plan `rateLimit`'e `key(req)` seçeneği eklemekti. Ancak anahtar sahiplik kontrolünden sonra belli oluyor, bu kontrol de DB'ye bakıyor. Bu yüzden middleware yerine fonksiyon olarak çağrılıyor.
+  - GitHub hata verse de pencere harcanmış oluyor. Bu bilerek böyle bırakıldı: art arda tıklamalar GitHub'a gitmiyor.
+- **GitHub:** `getBranch` artık başındaki commit'in mesajını ve yazarını da döndürüyor (`BranchHead`). Yazar, commit bir GitHub hesabına bağlıysa login, değilse git'teki ad. Mesaj push'taki gibi 2000 karakterde kesiliyor.
+- **Panel:** Builds bölümünde "Build now" düğmesi var ve yeni build'in sayfasına gidiyor. 409'da API'nin mesajı, 429 ve 502'de kendi açıklaması gösteriliyor. Uygulama `deleting` iken düğme kapalı.
+- **Testler:**
+  - Entegrasyon testleri (18): gerçek Postgres ve Redis ile çalışıyor; GitHub sahte, kuyruk kaydedici.
+  - Panel testleri (5).
+  - e2e'de yeni "manual" akışı: push olmadan yayına çıkıyor, 10 sn içinde ikinci istek 429 alıyor, aynı commit yeniden build edilip tek aktif deployment oluyor. Gerçek stack'te bütün e2e 164 sn'de geçti.
+- **İnceleme ve denetimin yakaladıkları (düzeltildi):**
+  - **Dal değişikliğiyle yarış:** GitHub çağrıları sürerken dal PATCH ile değişirse eski dalın commit'i build edilip yeni dalın push build'ini iptal edebiliyordu. Artık kilit altında dal ve repo yeniden kontrol ediliyor; değiştiyse 409 dönüyor.
+  - **Kurulum askıya alınırsa:** kurulum da artık kilit altında yeniden kontrol ediliyor (`FOR KEY SHARE`, uygulama oluştururken olduğu gibi).
+  - **Testsiz kontroller:** transaction içindeki `deleting`, dal ve askı kontrollerini hiçbir test çalıştırmıyordu. Testlere GitHub çağrısı sırasında değişiklik yapan bir kanca eklendi.
+  - **SHA biçimi:** GitHub'dan gelen SHA artık push'taki gibi 40 hex karakter olarak doğrulanıyor. Worker zaten kontrol ediyordu, ama iki yol aynı davransın.
+  - **Yazar adı:** 255 karakterde kesiliyor; ortak fonksiyonda olduğu için push için de geçerli.
+  - **502 mesajı:** 502'de de pencere harcanıyor. Panel "birkaç saniye bekleyip tekrar dene" diyor.
+  - e2e'de yanlış fonksiyonun üstünde kalan bir yorum düzeltildi.
+- **Kırılgan noktalar:**
+  - Hız sınırı uygulama başına; kullanıcı başına bir sınır yok. Her istek en fazla 10 sayfa repo listesi ve 1 dal sorgusu yapıyor. Aynı kurulumdaki birçok uygulamaya paralel istek atan biri, kurulumun saatlik 5000'lik GitHub kotasını tüketebilir ve kota bitince push build'leri de etkilenir. Kullanıcılar izin listesiyle sınırlı olduğu için etkisi düşük. Park alanındaki "GitHub'a giden uçlarda kullanıcı başına hız sınırı" maddesine bağlı.
+  - Elle build dalın o anki başını build ediyor. Push webhook'u gecikmişse aynı commit hem elle hem push ile build edilebilir. Zararsız: ikincisi birincinin kuyruktaki hâlini iptal ediyor ya da ona bayrak yazıyor.
 
 ## Faz 0 — İskelet · `v0.1.0`
 
