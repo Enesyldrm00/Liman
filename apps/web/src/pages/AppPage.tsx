@@ -3,9 +3,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ApiRequestError } from "../api/client";
-import { deleteApp, fetchApp } from "../api/endpoints";
+import { deleteApp, fetchApp, startBuild } from "../api/endpoints";
 import { APPS_QUERY_KEY, AppStatusBadge } from "../components/AppList";
-import { BuildList } from "../components/BuildList";
+import { BuildList, buildsQueryKey } from "../components/BuildList";
 import { DeploymentList } from "../components/DeploymentList";
 import { EnvEditor } from "../components/EnvEditor";
 import { ErrorMessage, Loading } from "../components/Status";
@@ -108,6 +108,44 @@ function DeleteApp({ app }: { app: App }) {
   );
 }
 
+function buildErrorText(error: Error) {
+  if (error instanceof ApiRequestError) {
+    // 409s carry a message meant for people (deleting, suspended, branch gone).
+    if (error.status === 409) return error.message;
+    if (error.status === 429) return "A build was just started. Wait a few seconds.";
+    if (error.status === 502) return "GitHub did not answer. Please try again.";
+  }
+  return "Could not start the build. Please try again.";
+}
+
+/** Builds the head of the branch without a push (ROADMAP 1.7) and opens the new build. */
+function BuildNow({ app }: { app: App }) {
+  const client = useQueryClient();
+  const navigate = useNavigate();
+  const start = useMutation({
+    mutationFn: () => startBuild(app.id),
+    onSuccess: async (build) => {
+      await client.invalidateQueries({ queryKey: buildsQueryKey(app.id) });
+      void navigate(`/builds/${build.id}`);
+    },
+  });
+  return (
+    <div className="flex flex-col items-end gap-2">
+      <button
+        type="button"
+        onClick={() => {
+          start.mutate();
+        }}
+        disabled={start.isPending || app.status !== "active"}
+        className="rounded-md bg-slate-900 px-3 py-1 text-sm font-medium text-white hover:bg-slate-700 disabled:opacity-50"
+      >
+        {start.isPending ? "Starting…" : "Build now"}
+      </button>
+      {start.isError && <ErrorMessage>{buildErrorText(start.error)}</ErrorMessage>}
+    </div>
+  );
+}
+
 function Detail({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div>
@@ -186,9 +224,17 @@ export function AppPage() {
         aria-labelledby="builds-heading"
         className="rounded-lg border border-slate-200 bg-white p-4"
       >
-        <h2 id="builds-heading" className="text-base font-medium text-slate-900">
-          Builds
-        </h2>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 id="builds-heading" className="text-base font-medium text-slate-900">
+              Builds
+            </h2>
+            <p className="text-xs text-slate-500">
+              A push to <code>{data.branch}</code> builds it. Build now builds its latest commit.
+            </p>
+          </div>
+          <BuildNow app={data} />
+        </div>
         <div className="mt-3">
           <BuildList appId={data.id} />
         </div>
