@@ -610,6 +610,14 @@ Her alt bölüm bir dal ve bir PR'dır (Bölüm 16). Her fazın sonunda: ROADMAP
 - [ ] 2 dakikalık demo videosu: push → canlı log → yayında → bozuk commit → eski sürüm ayakta → rollback
 - [ ] NOTES.md Faz 1 bölümü; kontrol soruları; `v0.2.0` etiketi ve release notları
 
+**1.7 Elle build**
+> Bölüm 10'daki `POST /api/apps/:id/builds` hiçbir alt bölümün kutucuğunda yoktu; 1.6'dan sonra eklendi. Yeni uygulama ilk push'u beklemeden, geçici bir hatayla düşen build de aynı commit için yeniden build edilebilsin diye.
+- [ ] `POST /api/apps/:id/builds`: dalın son commit'i GitHub'dan alınır, `trigger = manual` ile `queued` build açılır, 202 döner. Uygulama `deleting` ya da kurulum askıdaysa 409, GitHub hatasında 502
+- [ ] Kuyruktaki eski build'lerin iptali ve yeni build aynı transaction'da; çalışan build'lere iptal bayrağı ve kuyruğa ekleme commit'ten sonra (push ile aynı kod)
+- [ ] Uygulama başına 10 saniyede 1 istek; aşılırsa 429
+- [ ] Panel: uygulama sayfasında "Build now" düğmesi; yeni build'in sayfasına gider
+- [ ] Testler (entegrasyon, panel) ve e2e'de bir adım
+
 **Bitti tanımı:**
 - Örnek repoya push atınca panelde log canlı akıyor ve uygulama birkaç dakika içinde `sample.localhost` adresinde yayında.
 - Bozuk bir commit (sağlık kontrolü başarısız) attığında eski sürüm çalışmaya devam ediyor.
