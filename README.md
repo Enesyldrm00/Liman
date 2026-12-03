@@ -4,7 +4,7 @@
 
 A small self-hosted PaaS: push to GitHub, Liman builds the image, deploys it and serves it on its own subdomain.
 
-> Phase 1 of 4: it builds and deploys with Docker on one machine. Kubernetes, observability and a public deployment follow (see [Status](#status)). The full plan lives in [`docs/ROADMAP.md`](docs/ROADMAP.md).
+> Phase 1 of 4: it builds and deploys with Docker on one machine. Kubernetes, observability and a public deployment follow (see [Status](#status)). The full plan lives in `docs/ROADMAP.md`.
 
 ## What it does
 
@@ -203,11 +203,11 @@ A repository deployed on Liman must follow these rules:
 
 ## How this was built
 
-Liman is a learning project with a real use: I deploy my own projects on it. I wrote the plan ([`docs/ROADMAP.md`](docs/ROADMAP.md)) and used [Claude Code](https://claude.com/claude-code) as a pair programmer to write the code, one roadmap sub-section per issue, branch and pull request. Every architectural decision is written up with its rejected alternatives in [`docs/adr/`](docs/adr/), every pull request carries a summary of what was done and why, and [`docs/NOTES.md`](docs/NOTES.md) records each phase and its weak spots. Before each merge, review and security-audit passes checked the branch against the roadmap's state machines and threat model, and CI (lint, types, tests against real Postgres and Redis, dependency audit) had to be green. The commit history is real: one squash commit per sub-section on `main`, the steps in its pull request.
+Liman is a learning project with a real use: I deploy my own projects on it. I wrote the plan (`docs/ROADMAP.md`) and used [Claude Code](https://claude.com/claude-code) as a pair programmer to write the code, one roadmap sub-section per issue, branch and pull request. Every architectural decision is written up with its rejected alternatives in [`docs/adr/`](docs/adr/), every pull request carries a summary of what was done and why, and [`docs/NOTES.md`](docs/NOTES.md) records each phase and its weak spots. Before each merge, review and security-audit passes checked the branch against the roadmap's state machines and threat model, and CI (lint, types, tests against real Postgres and Redis, dependency audit) had to be green. The commit history is real: one squash commit per sub-section on `main`, the steps in its pull request.
 
 ## Documentation
 
-- [`docs/ROADMAP.md`](docs/ROADMAP.md): scope, architecture, state machines and the phase plan (Turkish)
+- `docs/ROADMAP.md`: scope, architecture, state machines and the phase plan (Turkish)
 - [`docs/adr/`](docs/adr/): architecture decision records (Turkish)
 - [`docs/NOTES.md`](docs/NOTES.md): phase notes and known weak spots (Turkish)
 - [`docs/github-app-setup.md`](docs/github-app-setup.md): creating the development GitHub App
