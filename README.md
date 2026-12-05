@@ -6,6 +6,10 @@ A small self-hosted PaaS: push to GitHub, Liman builds the image, deploys it and
 
 > Phase 1 of 4: it builds and deploys with Docker on one machine. Kubernetes, observability and a public deployment follow (see [Status](#status)). The full plan lives in `docs/ROADMAP.md`.
 
+![Liman demo: create an app from a GitHub repository, add an encrypted environment variable, start a build, follow the live log and open the deployed app](docs/screenshots/liman-demo.gif)
+
+_From repository to live app: create the app, add a secret, press Build now, watch the log, open the app._
+
 ## What it does
 
 - **Push to deploy.** A push to the configured branch reaches Liman as a signed GitHub webhook. Liman clones that exact commit, builds the repository's `Dockerfile`, pushes the image to its registry and starts it.
@@ -15,6 +19,28 @@ A small self-hosted PaaS: push to GitHub, Liman builds the image, deploys it and
 - **Deploy history, rollback and redeploy.** Rolling back deploys an earlier image by digest, without building again.
 - **Encrypted environment variables**, given to the app only at runtime (AES-256-GCM, never in the image or the build).
 - **Safe under concurrency.** Quick pushes, cancels, crashed workers and lost queue jobs end in a well-defined state (see [Design highlights](#design-highlights)).
+
+## A walk through the panel
+
+**1. Create an app.** Pick a repository and branch the GitHub App can see, then choose the subdomain, the port the app listens on and the health path Liman probes before it sends traffic.
+
+![New app form: GitHub account, repository, branch, then name, subdomain, port and health path](docs/screenshots/01-new-app.png)
+
+**2. The app page.** Repository, branch and deploy history in one place. A push to the branch starts a build; **Build now** builds the latest commit without one. Environment variables are encrypted and never shown again.
+
+![App page: repository details, deployments, builds with a Build now button, and an encrypted environment variable shown only as dots](docs/screenshots/02-app-page.png)
+
+**3. Live build log.** The log streams over SSE while the image is built and pushed to Liman's registry.
+
+![Build log streaming live while the image is exported and pushed to the local registry](docs/screenshots/03-live-log.png)
+
+**4. Health check, then traffic.** The new container must pass its health check three times in a row before the route switches to it.
+
+![Finished build log: image pushed, container started, health check passed three times, traffic switched, build succeeded](docs/screenshots/04-build-succeeded.png)
+
+**5. Live.** The app answers at its own subdomain, here `application-tracking-system.localhost`.
+
+![The deployed sample app served at its own subdomain](docs/screenshots/05-live-app.png)
 
 ## How it works
 
@@ -52,7 +78,7 @@ PostgreSQL is the source of truth for every state change; Redis carries the job 
 | -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
 | Two pushes in quick succession               | The older queued build is cancelled in the same transaction that inserts the new one; a running one gets a cancel flag; a deploying one finishes, and a staleness check stops an older build from going live last | [ADR-0004](docs/adr/0004-durum-gecisleri.md)                                                                |
 | A worker dies mid-build                      | Heartbeats stop; a reaper fails the build as `worker lost` after 60 s. A job lost between the database and the queue is re-added by a reconciler                                                                  | [ADR-0005](docs/adr/0005-kuyruk-ve-worker.md)                                                               |
-| Forged or replayed webhooks                  | HMAC-SHA256 over the raw body, constant-time compare; delivery IDs and `(app, commit)` are deduplicated                                                                                                           | [ROADMAP §13](docs/ROADMAP.md#13-güvenlik)                                                                  |
+| Forged or replayed webhooks                  | HMAC-SHA256 over the raw body, constant-time compare; delivery IDs and `(app, commit)` are deduplicated                                                                                                           | ROADMAP §13                                                                                                 |
 | Logs that must not lose or repeat a line     | Every line has a per-build sequence number; written to Postgres before it is published; SSE resumes with `Last-Event-ID`                                                                                          | [ADR-0007](docs/adr/0007-log-akisi-sse.md)                                                                  |
 | Switching traffic without dropping a request | Traefik file provider, atomic rename, wait for Traefik to load the route, SIGTERM the old container afterwards                                                                                                    | [ADR-0008](docs/adr/0008-faz1-trafik-gecisi.md)                                                             |
 | Secrets                                      | AES-256-GCM with the app and key as associated data; masked in logs; runtime only, so a rollback uses today's env                                                                                                 | [ADR-0009](docs/adr/0009-env-calisma-zamaninda.md)                                                          |
