@@ -215,7 +215,6 @@ A repository deployed on Liman must follow these rules:
 - Secrets are not needed at build time; environment variables are given only at runtime.
 - It fits within 256 MB of memory and 0.5 CPU by default.
 
-
 ## Documentation
 
 - [`docs/adr/`](docs/adr/): architecture decision records (Turkish)
