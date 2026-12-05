@@ -6,6 +6,10 @@ A small self-hosted PaaS: push to GitHub, Liman builds the image, deploys it and
 
 > Phase 1 of 4: it builds and deploys with Docker on one machine. Kubernetes, observability and a public deployment follow (see [Status](#status)). The full plan lives in `docs/ROADMAP.md`.
 
+![Liman demo: create an app from a GitHub repository, add an encrypted environment variable, start a build, follow the live log and open the deployed app](docs/screenshots/liman-demo.gif)
+
+_From repository to live app: create the app, add a secret, press Build now, watch the log, open the app._
+
 ## What it does
 
 - **Push to deploy.** A push to the configured branch reaches Liman as a signed GitHub webhook. Liman clones that exact commit, builds the repository's `Dockerfile`, pushes the image to its registry and starts it.
@@ -15,6 +19,28 @@ A small self-hosted PaaS: push to GitHub, Liman builds the image, deploys it and
 - **Deploy history, rollback and redeploy.** Rolling back deploys an earlier image by digest, without building again.
 - **Encrypted environment variables**, given to the app only at runtime (AES-256-GCM, never in the image or the build).
 - **Safe under concurrency.** Quick pushes, cancels, crashed workers and lost queue jobs end in a well-defined state (see [Design highlights](#design-highlights)).
+
+## A walk through the panel
+
+**1. Create an app.** Pick a repository and branch the GitHub App can see, then choose the subdomain, the port the app listens on and the health path Liman probes before it sends traffic.
+
+![New app form: GitHub account, repository, branch, then name, subdomain, port and health path](docs/screenshots/01-new-app.png)
+
+**2. The app page.** Repository, branch and deploy history in one place. A push to the branch starts a build; **Build now** builds the latest commit without one. Environment variables are encrypted and never shown again.
+
+![App page: repository details, deployments, builds with a Build now button, and an encrypted environment variable shown only as dots](docs/screenshots/02-app-page.png)
+
+**3. Live build log.** The log streams over SSE while the image is built and pushed to Liman's registry.
+
+![Build log streaming live while the image is exported and pushed to the local registry](docs/screenshots/03-live-log.png)
+
+**4. Health check, then traffic.** The new container must pass its health check three times in a row before the route switches to it.
+
+![Finished build log: image pushed, container started, health check passed three times, traffic switched, build succeeded](docs/screenshots/04-build-succeeded.png)
+
+**5. Live.** The app answers at its own subdomain, here `application-tracking-system.localhost`.
+
+![The deployed sample app served at its own subdomain](docs/screenshots/05-live-app.png)
 
 ## How it works
 
