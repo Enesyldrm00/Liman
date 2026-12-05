@@ -215,9 +215,6 @@ A repository deployed on Liman must follow these rules:
 - Secrets are not needed at build time; environment variables are given only at runtime.
 - It fits within 256 MB of memory and 0.5 CPU by default.
 
-## How this was built
-
-Liman is a learning project with a real use: I deploy my own projects on it. I wrote the plan and used [Claude Code](https://claude.com/claude-code) as a pair programmer to write the code, one piece of the plan per issue, branch and pull request. Every architectural decision is written up with its rejected alternatives in [`docs/adr/`](docs/adr/), every pull request carries a summary of what was done and why, and [`docs/NOTES.md`](docs/NOTES.md) records what was built and its weak spots. Before each merge, review and security-audit passes checked the branch against the planned state machines and threat model, and CI (lint, types, tests against real Postgres and Redis, dependency audit) had to be green. The commit history is real: one squash commit per pull request on `main`, the steps in its pull request.
 
 ## Documentation
 
