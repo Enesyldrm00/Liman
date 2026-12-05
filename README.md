@@ -4,8 +4,6 @@
 
 A small self-hosted PaaS: push to GitHub, Liman builds the image, deploys it and serves it on its own subdomain.
 
-> Phase 1 of 4: it builds and deploys with Docker on one machine. Kubernetes, observability and a public deployment follow (see [Status](#status)). The full plan lives in `docs/ROADMAP.md`.
-
 ![Liman demo: create an app from a GitHub repository, add an encrypted environment variable, start a build, follow the live log and open the deployed app](docs/screenshots/liman-demo.gif)
 
 _From repository to live app: create the app, add a secret, press Build now, watch the log, open the app._
@@ -78,7 +76,7 @@ PostgreSQL is the source of truth for every state change; Redis carries the job 
 | -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
 | Two pushes in quick succession               | The older queued build is cancelled in the same transaction that inserts the new one; a running one gets a cancel flag; a deploying one finishes, and a staleness check stops an older build from going live last | [ADR-0004](docs/adr/0004-durum-gecisleri.md)                                                                |
 | A worker dies mid-build                      | Heartbeats stop; a reaper fails the build as `worker lost` after 60 s. A job lost between the database and the queue is re-added by a reconciler                                                                  | [ADR-0005](docs/adr/0005-kuyruk-ve-worker.md)                                                               |
-| Forged or replayed webhooks                  | HMAC-SHA256 over the raw body, constant-time compare; delivery IDs and `(app, commit)` are deduplicated                                                                                                           | ROADMAP §13                                                                                                 |
+| Forged or replayed webhooks                  | HMAC-SHA256 over the raw body, constant-time compare; delivery IDs and `(app, commit)` are deduplicated                                                                                                           | [`signature.ts`](apps/api/src/webhooks/signature.ts)                                                        |
 | Logs that must not lose or repeat a line     | Every line has a per-build sequence number; written to Postgres before it is published; SSE resumes with `Last-Event-ID`                                                                                          | [ADR-0007](docs/adr/0007-log-akisi-sse.md)                                                                  |
 | Switching traffic without dropping a request | Traefik file provider, atomic rename, wait for Traefik to load the route, SIGTERM the old container afterwards                                                                                                    | [ADR-0008](docs/adr/0008-faz1-trafik-gecisi.md)                                                             |
 | Secrets                                      | AES-256-GCM with the app and key as associated data; masked in logs; runtime only, so a rollback uses today's env                                                                                                 | [ADR-0009](docs/adr/0009-env-calisma-zamaninda.md)                                                          |
@@ -104,22 +102,12 @@ Local stack, 2026-12-02: Windows 11, Docker Desktop, AMD Ryzen 7 8845HS, 32 GB R
 - **Failed requests** (`pnpm e2e`): the app is asked for its release every 250 ms while `good-next` replaces `good`, and while the `bad-health` and `crash` deploys are tried and refused. Every request was answered by the old or the new release.
 - **Webhook response time**: p95 over 50 pushes in the integration test (`apps/api/src/webhooks/webhook.test.ts`), against Postgres and Redis in containers.
 
-## Status
+## Known limitations
 
-| Phase | What                                                       | Version  | State       |
-| ----- | ---------------------------------------------------------- | -------- | ----------- |
-| 0     | Skeleton: monorepo, local stack, GitHub sign-in, repo list | `v0.1.0` | Done        |
-| 1     | Build and deploy with Docker                               | `v0.2.0` | In progress |
-| 2     | Kubernetes (k3s), isolated builds                          | `v0.3.0` | Planned     |
-| 3     | Observability, Helm, self-deploy                           | `v0.4.0` | Planned     |
-| 4     | Live on a VPS with TLS and backups                         | `v1.0.0` | Planned     |
+Accepted on purpose and recorded in ADRs.
 
-### Known limitations (Phase 1)
-
-Accepted on purpose and recorded in ADRs; Phase 2 removes the first two.
-
-- Apps share one Docker network and can reach each other (Phase 2: NetworkPolicy).
-- The worker builds through the host's Docker socket, which is root-equivalent on the host. Only allow-listed users can deploy ([ADR-0006](docs/adr/0006-docker-socket-riski.md); Phase 2: rootless Buildah in user namespaces).
+- Apps share one Docker network and can reach each other.
+- The worker builds through the host's Docker socket, which is root-equivalent on the host. Only allow-listed users can deploy ([ADR-0006](docs/adr/0006-docker-socket-riski.md)).
 - One node, no high availability. No build cache: every build starts from scratch.
 - A rollback restores the image, not the environment variables ([ADR-0009](docs/adr/0009-env-calisma-zamaninda.md)).
 
@@ -229,11 +217,10 @@ A repository deployed on Liman must follow these rules:
 
 ## How this was built
 
-Liman is a learning project with a real use: I deploy my own projects on it. I wrote the plan (`docs/ROADMAP.md`) and used [Claude Code](https://claude.com/claude-code) as a pair programmer to write the code, one roadmap sub-section per issue, branch and pull request. Every architectural decision is written up with its rejected alternatives in [`docs/adr/`](docs/adr/), every pull request carries a summary of what was done and why, and [`docs/NOTES.md`](docs/NOTES.md) records each phase and its weak spots. Before each merge, review and security-audit passes checked the branch against the roadmap's state machines and threat model, and CI (lint, types, tests against real Postgres and Redis, dependency audit) had to be green. The commit history is real: one squash commit per sub-section on `main`, the steps in its pull request.
+Liman is a learning project with a real use: I deploy my own projects on it. I wrote the plan and used [Claude Code](https://claude.com/claude-code) as a pair programmer to write the code, one piece of the plan per issue, branch and pull request. Every architectural decision is written up with its rejected alternatives in [`docs/adr/`](docs/adr/), every pull request carries a summary of what was done and why, and [`docs/NOTES.md`](docs/NOTES.md) records what was built and its weak spots. Before each merge, review and security-audit passes checked the branch against the planned state machines and threat model, and CI (lint, types, tests against real Postgres and Redis, dependency audit) had to be green. The commit history is real: one squash commit per pull request on `main`, the steps in its pull request.
 
 ## Documentation
 
-- `docs/ROADMAP.md`: scope, architecture, state machines and the phase plan (Turkish)
 - [`docs/adr/`](docs/adr/): architecture decision records (Turkish)
-- [`docs/NOTES.md`](docs/NOTES.md): phase notes and known weak spots (Turkish)
+- [`docs/NOTES.md`](docs/NOTES.md): development notes and known weak spots (Turkish)
 - [`docs/github-app-setup.md`](docs/github-app-setup.md): creating the development GitHub App
